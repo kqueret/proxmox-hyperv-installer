@@ -1,5 +1,0 @@
-# WSL provides its own kernel and boot process: never pull a Proxmox kernel,
-# firmware or bootloader into this distribution.
-Package: proxmox-default-kernel proxmox-kernel-* pve-kernel-* pve-firmware grub-* proxmox-kernel-helper systemd-timesyncd chrony ntpsec
-Pin: version *
-Pin-Priority: -1
