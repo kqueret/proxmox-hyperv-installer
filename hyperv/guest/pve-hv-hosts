@@ -1,0 +1,21 @@
+#!/bin/bash
+# Every boot, before pve-cluster: the node name must resolve to the current
+# (DHCP) address of vmbr0, or pmxcfs/pveproxy misbehave.
+set -u
+ip=""
+for _ in $(seq 1 90); do
+    ip=$(ip -4 -o addr show dev vmbr0 scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)
+    [ -n "$ip" ] && break
+    sleep 1
+done
+if [ -z "$ip" ]; then
+    echo "pve-hv-hosts: vmbr0 has no IPv4 address, keeping /etc/hosts" >&2
+    exit 0
+fi
+fqdn=$(hostname -f 2>/dev/null); hn=$(hostname -s)
+[ "$fqdn" = "$hn" ] || [ -z "$fqdn" ] && fqdn="$hn.mshome.net"
+tmp=$(mktemp)
+grep -vE "[[:space:]]$hn([[:space:]]|$)" /etc/hosts > "$tmp"
+printf '%s\t%s %s\n' "$ip" "$fqdn" "$hn" >> "$tmp"
+cat "$tmp" > /etc/hosts; rm -f "$tmp"
+echo "pve-hv-hosts: $hn -> $ip"

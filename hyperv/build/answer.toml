@@ -1,0 +1,23 @@
+[global]
+keyboard = "fr"
+country = "fr"
+fqdn = "proxmox.mshome.net"
+mailto = "root@localhost"
+timezone = "Europe/Paris"
+# Build-time only: replaced by a random password on the target's first boot.
+root-password = "build-only-not-secret"
+reboot-mode = "power-off"
+
+[network]
+source = "from-dhcp"
+
+[network.interface-name-pinning]
+enabled = false
+
+[disk-setup]
+filesystem = "ext4"
+disk-list = ["sda"]
+lvm.hdsize = 32
+lvm.swapsize = 2
+lvm.maxroot = 12
+lvm.minfree = 1

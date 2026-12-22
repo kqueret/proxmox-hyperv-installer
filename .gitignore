@@ -1,0 +1,20 @@
+# Clone of salsa.debian.org/debian/WSL used as reference: not part of this repository
+/debian-wsl/
+
+# Downloads and build outputs
+/wsl/out/
+/wsl/rootfs-pve/
+/hyperv/iso/
+/hyperv/out/
+/hyperv/build/*
+!/hyperv/build/answer.toml
+!/hyperv/build/run-*.sh
+!/hyperv/build/native/
+/hyperv/build/native/*
+!/hyperv/build/native/answer.toml
+!/hyperv/build/native/*.sh
+!/hyperv/build/native/typekeys.py
+
+# Windows launcher (compiled by hyperv/installer/launcher/build-launcher.cmd) and release packages
+/hyperv/installer/Install-Proxmox.exe
+/hyperv/installer/dist/

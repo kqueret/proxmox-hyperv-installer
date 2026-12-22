@@ -1,0 +1,23 @@
+# Proxmox VE on WSL2
+#
+# eth0 and lo are owned by WSL and shared with every other WSL2 distribution
+# (all distros run in the same network namespace). Never give eth0 an address
+# here, and keep "address-purge no" on lo: WSL puts its DNS tunnel address
+# (10.255.255.254) on lo, ifupdown2 would remove it for the whole WSL VM.
+#
+# vmbr0 is an isolated bridge for guests, NATed behind the WSL IP.
+
+auto lo
+iface lo inet loopback
+	address-purge no
+
+auto vmbr0
+iface vmbr0 inet static
+	address 10.111.0.1/24
+	bridge-ports none
+	bridge-stp off
+	bridge-fd 0
+	post-up   iptables-nft -t nat -C POSTROUTING -s 10.111.0.0/24 ! -d 10.111.0.0/24 -j MASQUERADE 2>/dev/null || iptables-nft -t nat -A POSTROUTING -s 10.111.0.0/24 ! -d 10.111.0.0/24 -j MASQUERADE
+	post-down iptables-nft -t nat -D POSTROUTING -s 10.111.0.0/24 ! -d 10.111.0.0/24 -j MASQUERADE 2>/dev/null || true
+
+source /etc/network/interfaces.d/*
