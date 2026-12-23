@@ -51,7 +51,9 @@ try {
         $rel = $f.FullName.Substring($src.Length + 1).Replace('\', '/')
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, $f.FullName, "ProxmoxHV-Installer/$rel")
     }
-    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, (Join-Path $root 'README.md'), 'ProxmoxHV-Installer/README.md')
+    foreach ($doc in 'README.md', 'LICENSE') {
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, (Join-Path $root $doc), "ProxmoxHV-Installer/$doc")
+    }
 } finally { $z.Dispose() }
 Write-Host "zip : $zip"
 

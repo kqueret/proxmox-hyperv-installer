@@ -1,97 +1,109 @@
-# Proxmox VE pour Hyper-V : installeur Windows
+# Proxmox VE Hyper-V installer
 
-Installe **Proxmox VE** dans une machine virtuelle Hyper-V, à partir de l'**ISO officielle**, en un seul exécutable.
+Install **Proxmox VE** in a Hyper-V virtual machine on Windows, from the **official ISO**, with one executable.
 
-1. Télécharge l'ISO depuis `enterprise.proxmox.com/iso/` et vérifie son SHA256.
-2. Pose les questions de l'installeur Proxmox : licence, disque et système de fichiers, pays, fuseau, clavier, mot de passe root, e-mail, réseau.
-3. Crée la VM Hyper-V : génération 2, Secure Boot (modèle *Microsoft UEFI CA*), virtualisation imbriquée, VHDX dynamique.
-4. Lance l'installeur officiel **sans intervention**. L'ISO n'est pas modifiée.
-5. Configure Proxmox pour Hyper-V : services d'intégration (`hyperv-daemons`), vmbr0 en DHCP, vmbr1 en NAT pour les invités, dépôt *no-subscription*, mise à jour.
-6. Donne l'adresse de l'interface web : `https://proxmox.mshome.net:8006`.
+![Installer wizard](docs/wizard-welcome.png)
 
-Le **mode natif** crée seulement la VM et la démarre sur l'ISO : l'installeur officiel s'ouvre dans la console Hyper-V et on l'utilise soi-même.
+1. Downloads the ISO from `enterprise.proxmox.com/iso/` and checks its SHA256.
+2. Asks the questions of the Proxmox installer: license, disk and filesystem, country, time zone, keyboard, root password, email, network.
+3. Creates the Hyper-V VM: Generation 2, Secure Boot (*Microsoft UEFI CA* template), nested virtualization, dynamic VHDX.
+4. Runs the official installer **unattended**. The ISO is not modified.
+5. Configures Proxmox for Hyper-V: integration services (`hyperv-daemons`), vmbr0 on DHCP, vmbr1 NAT bridge for guests, *no-subscription* repository, upgrade.
+6. Shows the web UI address: `https://proxmox.mshome.net:8006`.
 
-Testé sur Windows 11 Pro avec le *Default Switch* : installation automatique complète en **7 minutes**.
+**Native mode** only creates the VM and boots it on the ISO: the official installer opens in the Hyper-V console and you drive it yourself.
 
-## Installation
+Tested on Windows 11 Pro with the *Default Switch*: a complete unattended install takes **7 minutes**.
 
-Prérequis : Windows 10/11 Pro, Entreprise ou Éducation, avec le rôle Hyper-V activé :
+> The wizard's user interface is in French.
+
+## Install
+
+Requirements: Windows 10/11 Pro, Enterprise or Education, with the Hyper-V role enabled:
 
 ```powershell
-# PowerShell administrateur, puis redémarrer Windows
+# elevated PowerShell, then restart Windows
 Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All
 ```
 
-Télécharger `Install-Proxmox-<version>.exe` depuis la page **Releases** et le lancer. Windows demande les droits administrateur, puis l'assistant s'ouvre.
+Download `Install-Proxmox-<version>.exe` from the **Releases** page and run it. Windows asks for administrator rights, then the wizard opens.
 
-- L'exe n'est pas signé : SmartScreen peut afficher « Windows a protégé votre ordinateur ». Cliquer sur *Informations complémentaires*, puis *Exécuter quand même*.
-- Le zip `ProxmoxHV-Installer-<version>.zip` contient les mêmes scripts, en clair, pour qui veut les lire ou les lancer sans l'exe (`Install-Proxmox.cmd`).
-- Prévoir au moins **32 Go** de disque pour la VM. En dessous, il n'y a pas de stockage `local-lvm` pour les invités.
+- The executable is not signed: SmartScreen may show "Windows protected your PC". Click *More info*, then *Run anyway*.
+- The `ProxmoxHV-Installer-<version>.zip` archive holds the same scripts in plain text, for those who want to read them or run them without the executable (`Install-Proxmox.cmd`).
+- Give the VM at least **32 GB** of disk. Below that, there is no `local-lvm` storage left for guests.
 
-Connexion à l'interface web : `root` + le mot de passe choisi, realm *Linux PAM*. Le certificat est auto-signé.
+Log in to the web UI as `root` with the chosen password, realm *Linux PAM*. The certificate is self-signed.
 
-### Options en ligne de commande
+| | |
+|---|---|
+| ![VM settings](docs/wizard-vm.png) | ![Installation](docs/wizard-install.png) |
 
-Avec un argument, l'exe ouvre une console :
+### Command line
+
+With an argument, the executable opens a console:
 
 ```
-Install-Proxmox.exe -Remove Proxmox                 supprime la VM, ses disques et ses fichiers de travail
-Install-Proxmox.exe -Config conf.json               assistant pré-rempli
-Install-Proxmox.exe -Config conf.json -Unattended   sans interface
-Install-Proxmox.exe -DryRun -OutDir C:\tmp\x        génère answer.toml + answer.vhd, sans Hyper-V
+Install-Proxmox.exe -Remove Proxmox                 delete the VM, its disks and its work files
+Install-Proxmox.exe -Config conf.json               wizard with pre-filled answers
+Install-Proxmox.exe -Config conf.json -Unattended   no user interface
+Install-Proxmox.exe -DryRun -OutDir C:\tmp\x        write answer.toml + answer.vhd only, no Hyper-V needed
 ```
 
-`conf.json` reprend les clés de `Get-PveDefaults` (`src/lib/Engine.ps1`), par exemple :
+`conf.json` uses the keys of `Get-PveDefaults` (`src/lib/Engine.ps1`), for example:
 `{"Mode":"auto","EulaAccepted":true,"RootPassword":"...","DiskGB":64,"MemoryGB":8,"Keyboard":"fr"}`.
 
-Journal : `%LOCALAPPDATA%\ProxmoxHV\install-*.log`. Fichiers extraits par l'exe : `%LOCALAPPDATA%\ProxmoxHV\app\`.
+Log: `%LOCALAPPDATA%\ProxmoxHV\install-*.log`. Files extracted by the executable: `%LOCALAPPDATA%\ProxmoxHV\app\`.
 
-## Fonctionnement
+## How it works
 
-L'automatisation n'utilise que l'ISO officielle, sans la reconstruire (`proxmox-auto-install-assistant` est un outil Linux).
+The automation only uses the official ISO. It does not rebuild it: the Proxmox tool for that (`proxmox-auto-install-assistant`) only runs on Linux.
 
-- Quand l'ISO ne contient pas de `auto-installer-mode.toml`, son menu GRUB propose quand même *Advanced Options > Install Proxmox VE (Automated)*. Cette entrée ouvre un shell qui attend `proxmox-fetch-answer <mode> >/run/automatic-installer-answers`.
-- L'installeur crée un petit VHD fixe de 16 Mo (MBR + FAT16, étiquette `PROXMOX-AIS`) qui contient `answer.toml`. Il est écrit en .NET pur (`src/lib/AnswerDisk.ps1`) et attaché en SCSI LUN1.
-- Le menu et la commande sont tapés au clavier de la VM par `Msvm_Keyboard` (WMI Hyper-V) :
-  - `TypeKey` pour le menu ;
-  - `TypeScancodes` en disposition US pour le texte. `TypeText` traduit selon la disposition de l'hôte : sur un poste AZERTY, la commande arrive illisible.
-- L'activité du VHDX confirme que l'installation a démarré (jusqu'à 4 essais). Comme `reboot-mode = "power-off"`, l'extinction de la VM marque la fin de l'installation.
-- Le disque de réponses, qui contient le mot de passe, et l'ISO sont ensuite retirés.
-- `answer.toml` ajoute une clé SSH générée sous Windows. La post-installation passe par `scp.exe`/`ssh.exe` (`src/guest/postinstall.sh`).
-- Recherche de l'IP : KVP Hyper-V, puis ARP par adresse MAC, balayage du sous-réseau du vEthernet, enfin DNS `*.mshome.net`.
+- When the ISO has no `auto-installer-mode.toml`, its GRUB menu still offers *Advanced Options > Install Proxmox VE (Automated)*. That entry opens a shell that waits for `proxmox-fetch-answer <mode> >/run/automatic-installer-answers`.
+- The installer writes a small 16 MB fixed VHD (MBR + FAT16, label `PROXMOX-AIS`) holding `answer.toml`, in plain .NET (`src/lib/AnswerDisk.ps1`), and attaches it on SCSI LUN 1.
+- It types the menu keys and the command on the VM keyboard through `Msvm_Keyboard` (Hyper-V WMI):
+  - `TypeKey` for the menu;
+  - `TypeScancodes` with a US layout table for the text. `TypeText` translates through the *host* keyboard layout: on an AZERTY host the command reaches the VM as garbage.
+- Disk activity on the VHDX confirms the install has started (up to 4 attempts). The answer file sets `reboot-mode = "power-off"`, so the VM turning off marks the end of the install.
+- The answer disk, which holds the root password, and the ISO are then removed.
+- `answer.toml` adds an SSH key generated on Windows. The post-install step runs over `scp.exe`/`ssh.exe` (`src/guest/postinstall.sh`).
+- Finding the VM address: Hyper-V KVP, then ARP by MAC address, a ping sweep of the vEthernet subnet, and finally the `*.mshome.net` DNS name.
 
-## Développement
+## Development
 
 ```
-src/                    l'installeur (embarqué tel quel dans l'exe)
-  ProxmoxInstaller.ps1  assistant WinForms + modes -DryRun/-Unattended/-Remove/-Render
-  lib/Engine.ps1        ISO, answer.toml, VM Hyper-V, clavier, SSH, post-installation
-  lib/AnswerDisk.ps1    VHD fixe FAT16 en .NET pur
-  guest/                scripts exécutés dans Proxmox après l'installation
-launcher/               lanceur C# : extrait src/ puis lance PowerShell, manifeste requireAdministrator
-build.ps1               construit dist\Install-Proxmox-<v>.exe + le zip (csc.exe du .NET Framework, aucun SDK)
-package.sh              même chose depuis WSL
-tests/qemu/             banc de test : ISO officielle + disque de réponses + clavier simulé, sous QEMU/KVM
-tests/api-test.sh       création de CT/VM par l'API d'un Proxmox installé
+src/                    the installer (embedded as is in the executable)
+  ProxmoxInstaller.ps1  WinForms wizard + -DryRun/-Unattended/-Remove/-Render modes
+  lib/Engine.ps1        ISO, answer.toml, Hyper-V VM, keyboard, SSH, post-install
+  lib/AnswerDisk.ps1    fixed FAT16 VHD in plain .NET
+  guest/                scripts run inside Proxmox after the install
+launcher/               C# launcher: extracts src/, runs PowerShell, requireAdministrator manifest
+build.ps1               builds dist\Install-Proxmox-<v>.exe + the zip (csc.exe from the .NET Framework, no SDK)
+package.sh              the same, from WSL
+tests/qemu/             test bench: official ISO + answer disk + simulated keyboard, under QEMU/KVM
+tests/api-test.sh       creates containers and VMs through the API of an installed Proxmox
 ```
 
-Construire une release :
+Build a release:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1 -Version 0.1.0      # Windows
-./package.sh 0.1.0                                                     # ou depuis WSL
+./package.sh 0.1.0                                                     # or from WSL
 ```
 
-Tester une nouvelle ISO sans Hyper-V : voir [tests/qemu/README.md](tests/qemu/README.md).
+To test a new ISO without Hyper-V, see [tests/qemu/README.md](tests/qemu/README.md).
 
-## Limites connues
+Two earlier approaches are kept in the `archive/multi-approaches` tag: a prebuilt VHDX image built on Linux, and Proxmox VE as a WSL 2 distribution (a proof of concept, since a WSL distribution cannot be isolated from the others).
 
-- Le mode natif n'a pas encore été exécuté de bout en bout.
-- Les délais d'attente (25 s avant le menu, 90 s avant le shell) n'ont été mesurés que sur une seule machine.
-- `disk-list = ["sda"]` suppose que le VHDX système est le premier disque SCSI. C'est le cas dans la VM créée.
-- Le mot de passe root transite en clair dans `answer.toml`, sur un VHD supprimé en fin d'installation. Avec `-Config`, il est aussi en clair dans le JSON.
-- L'installeur dépend de l'entrée *Automated* du menu GRUB de l'ISO : il faut le retester à chaque nouvelle version de Proxmox VE.
+## Known limitations
 
-Les approches abandonnées (image VHDX préconstruite, Proxmox comme distribution WSL) sont conservées dans le tag `archive/multi-approches`.
+- Native mode has not been run end to end yet.
+- The wait times (25 s before the menu, 90 s before the shell) were only measured on one machine.
+- `disk-list = ["sda"]` assumes the system VHDX is the first SCSI disk, which is the case in the VM the installer creates.
+- The root password is stored in plain text in `answer.toml`, on a VHD deleted at the end of the install. With `-Config`, it is also in plain text in the JSON file.
+- The installer depends on the *Automated* entry of the ISO's GRUB menu: it must be retested with each new Proxmox VE release.
 
-Ce projet n'est ni affilié à Proxmox Server Solutions GmbH, ni soutenu par elle. Proxmox VE est distribué sous licence AGPLv3.
+## License
+
+MIT, see [LICENSE](LICENSE).
+
+This project is not affiliated with or endorsed by Proxmox Server Solutions GmbH. Proxmox VE is distributed under the AGPLv3.
