@@ -4,8 +4,5 @@
 
 # QEMU test bench work files (disks, NVRAM, answer disks, keys, screenshots)
 /tests/qemu/work/
+/tests/qemu/iso/
 
-# Local leftovers of the archived approaches (see tag archive/multi-approches)
-/debian-wsl/
-/hyperv/
-/wsl/

@@ -6,7 +6,7 @@ Rejoue l'automatisation de l'installeur Windows sur l'**ISO officielle**, sous Q
 # 1. disque de réponses généré par l'installeur lui-même (sous Windows, sans Hyper-V)
 Install-Proxmox.cmd -Config conf.json -DryRun -OutDir C:\tmp\dry
 # 2. installation + démarrage
-tests/qemu/install.sh ~/iso/proxmox-ve_9.3-1.iso /mnt/c/tmp/dry/answer.vhd
+tests/qemu/install.sh tests/qemu/iso/proxmox-ve_9.3-1.iso /mnt/c/tmp/dry/answer.vhd
 # 3. vérifications (mot de passe de conf.json)
 PVE_URL=https://127.0.0.1:18007 PVE_PW=... BRIDGE=vmbr0 tests/api-test.sh
 ```
