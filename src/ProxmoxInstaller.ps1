@@ -235,11 +235,13 @@ $btnIso.Add_Click({
 })
 
 # ---- 4. Disque
-$pDisk = New-Page 'Disque cible' "Disque virtuel (VHDX dynamique) de la VM : il n'occupe que l'espace réellement utilise."
+$pDisk = New-Page 'Disque cible' "Disque virtuel (VHDX dynamique) de la VM : il n'occupe que l'espace réellement utilisé."
 $cbFs = Add-Combo $pDisk 'Système de fichiers :' 95 @('ext4', 'xfs', 'zfs', 'btrfs') $S.Filesystem 150
 $nDisk = Add-Num $pDisk 'Taille du disque :' 130 16 4096 $S.DiskGB 'Go'
 $nSwap = Add-Num $pDisk 'Swap (ext4/xfs) :' 165 0 64 $S.SwapGB 'Go'
-Add-Note $pDisk "ext4 / xfs : LVM avec volume 'local-lvm' (thin) pour les disques des invités.`nzfs / btrfs : un seul disque (RAID0), compression et instantanés ; zfs consomme plus de mémoire." 205 60 | Out-Null
+$diskNoteAuto = "ext4 / xfs : LVM avec volume 'local-lvm' (thin) pour les disques des invités. Prévoir 32 Go ou plus.`nzfs / btrfs : un seul disque (RAID0), compression et instantanés ; zfs consomme plus de mémoire."
+$diskNoteNative = "Mode natif : seule la taille du disque de la VM est fixée ici. L'installeur Proxmox demandera lui-même le système de fichiers et le partitionnement. Prévoir 32 Go ou plus."
+$diskNote = Add-Note $pDisk $diskNoteAuto 205 60
 $diskFree = Add-Note $pDisk '' 275 30
 
 # ---- 5. Localisation
@@ -303,7 +305,7 @@ $btnConsole.Add_Click({ Start-Process vmconnect.exe -ArgumentList 'localhost', $
 # ------------------------------------------------------------------ navigation
 $allPages = @(
     @{ P = $pWelcome; N = 'Bienvenue'; M = 'both' }, @{ P = $pEula; N = 'Licence'; M = 'auto' },
-    @{ P = $pIso; N = 'Image ISO'; M = 'both' }, @{ P = $pDisk; N = 'Disque cible'; M = 'auto' },
+    @{ P = $pIso; N = 'Image ISO'; M = 'both' }, @{ P = $pDisk; N = 'Disque cible'; M = 'both' },
     @{ P = $pLoc; N = 'Localisation'; M = 'auto' }, @{ P = $pPw; N = 'Administration'; M = 'auto' },
     @{ P = $pNet; N = 'Réseau'; M = 'auto' }, @{ P = $pVm; N = 'Machine virtuelle'; M = 'both' },
     @{ P = $pSum; N = 'Résumé'; M = 'both' }, @{ P = $pRun; N = 'Installation'; M = 'both' })
@@ -341,6 +343,9 @@ function Test-Page([int]$idx) {
     elseif ($p -eq $pPw) {
         if ($txtPw1.Text -ne $txtPw2.Text) { $msg = 'Les mots de passe ne correspondent pas.' }
         elseif ($txtPw1.Text.Length -lt 8) { $msg = 'Mot de passe : 8 caractères minimum.' }
+    } elseif ($p -eq $pDisk -and $S.DiskGB -lt 32 -and ($S.Mode -eq 'native' -or $S.Filesystem -in 'ext4', 'xfs')) {
+        $q = "Avec $($S.DiskGB) Go, il ne restera pas de place pour le stockage 'local-lvm' des invités (32 Go ou plus conseillés).`n`nContinuer quand même ?"
+        if ([Windows.Forms.MessageBox]::Show($q, 'Proxmox VE', 'YesNo', 'Warning') -ne 'Yes') { return $false }
     } elseif ($p -eq $pSum) {
         $e = Test-PveSettings $S; if ($e.Count) { $msg = $e -join "`n" }
     }
@@ -351,13 +356,15 @@ function Test-Page([int]$idx) {
 function Update-Summary {
     $free = Get-PveFreeGB $S.VMPath
     $lines = @("Mode              : $(if ($S.Mode -eq 'native') {'natif (installeur officiel dans la console)'} else {'automatique'})",
-        "ISO               : $(if ($S.IsoPath) {$S.IsoPath} elseif ($S.IsoVersion) {"proxmox-ve_$($S.IsoVersion).iso (telechargement)"} else {'dernière version (téléchargement)'})")
+        "ISO               : $(if ($S.IsoPath) {$S.IsoPath} elseif ($S.IsoVersion) {"proxmox-ve_$($S.IsoVersion).iso (téléchargement)"} else {'dernière version (téléchargement)'})")
     if ($S.Mode -eq 'auto') {
         $lines += @("Système de fichiers: $($S.Filesystem), disque $($S.DiskGB) Go$(if ($S.Filesystem -in 'ext4','xfs') {", swap $($S.SwapGB) Go"})",
             "Pays / fuseau     : $($S.Country) / $($S.Timezone)", "Clavier           : $($S.Keyboard)",
             "E-mail            : $($S.Email)", "Nom               : $($S.Fqdn)",
             "Réseau            : $(if ($S.NetMode -eq 'static') {"$($S.Cidr) gw $($S.Gateway) dns $($S.Dns)"} else {'DHCP'})",
             "Après installation: $(if ($S.Upgrade) {'mise à jour, '})$(if ($S.NoSubscription) {'dépôt no-subscription, '})intégration Hyper-V")
+    } else {
+        $lines += "Disque            : $($S.DiskGB) Go (partitionnement choisi dans l'installeur Proxmox)"
     }
     $lines += @('', "VM Hyper-V        : $($S.VMName) - $($S.Cpu) vCPU, $($S.MemoryGB) Go, $($S.DiskGB) Go",
         "Dossier           : $(Join-Path $S.VMPath $S.VMName) ($free Go libres)",
@@ -380,6 +387,10 @@ function Show-Page([int]$idx) {
     $btnNext.Text = if ($allPages[$idx].P -eq $pSum) { 'Installer' } else { 'Suivant >' }
     $btnNext.Visible = $allPages[$idx].P -ne $pRun
     if ($allPages[$idx].P -eq $pSum) { Save-Settings; Update-Summary }
+    $native = $rbNative.Checked
+    foreach ($c in @($cbFs, $nSwap)) { $c.Enabled = -not $native }
+    $diskNote.Text = if ($native) { $diskNoteNative } else { $diskNoteAuto }
+    foreach ($c in @($cbUpgrade, $cbNoSub)) { $c.Visible = -not $native }
     if ($allPages[$idx].P -eq $pDisk) { $diskFree.Text = "Espace libre sur le disque de la VM ($($S.VMPath)) : $(Get-PveFreeGB $S.VMPath) Go." }
     if ($allPages[$idx].P -eq $pVm) { $vmFree.Text = "Espace libre : $(Get-PveFreeGB $txtVmPath.Text) Go. Prévoir au moins 10 Go plus l'ISO (~1,7 Go)." }
 }
@@ -450,7 +461,7 @@ $btnCancel.Add_Click({
 # ------------------------------------------------------------------ render (tests) / run
 if ($Render) {
     New-Item -ItemType Directory -Force -Path $Render | Out-Null
-    $form.Show(); $rbAuto.Checked = $true
+    $form.Show(); if ($S.Mode -eq 'native') { $rbNative.Checked = $true } else { $rbAuto.Checked = $true }
     for ($i = 0; $i -lt $allPages.Count; $i++) {
         if ($allPages[$i].P -eq $pSum) { $txtPw1.Text = 'xxxxxxxx'; $txtPw2.Text = 'xxxxxxxx' }
         Show-Page $i; [Windows.Forms.Application]::DoEvents()

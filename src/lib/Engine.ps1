@@ -600,5 +600,10 @@ function Install-PveNative {
     Start-Process vmconnect.exe -ArgumentList 'localhost', $S.VMName
     Set-PveProgress 100 'Terminé'
     Write-PveLog 'Installeur Proxmox officiel ouvert dans la console de la VM.'
-    Write-PveLog 'Conseils : disque cible /dev/sda ; réseau en DHCP via le Default Switch ; la VM redémarre seule sur le disque.'
+    Write-PveLog 'Conseils pour l''installeur Proxmox :'
+    Write-PveLog '  - disque cible : /dev/sda ; la VM redémarre ensuite seule sur le disque ;'
+    Write-PveLog '  - réseau : l''installeur fige en IP statique l''adresse obtenue par DHCP. Le Default Switch change de sous-réseau'
+    Write-PveLog '    quand Windows redémarre : utilisez un commutateur avec un réseau fixe, ou repassez vmbr0 en DHCP après'
+    Write-PveLog '    l''installation (/etc/network/interfaces : iface vmbr0 inet dhcp) ;'
+    Write-PveLog '  - l''adresse de l''interface web s''affiche sur la console de la VM à la fin (https://<ip>:8006).'
 }
