@@ -519,6 +519,54 @@ function Invoke-PveSsh {
     return (Invoke-PveNative $ssh $a)
 }
 
+# Installs the installer's public key in root's authorized_keys using the root password,
+# for a VM installed without it (native mode). The password goes to ssh.exe through
+# SSH_ASKPASS (OpenSSH for Windows 8.4+): an environment variable read by a tiny helper,
+# never written to disk nor shown on a command line.
+function Install-PveSshKeyWithPassword {
+    param([string]$Key, [string]$Ip, [string]$Password, [int]$Port = 22)
+    $helper = Join-Path (Split-Path $Key -Parent) 'askpass.cmd'
+    # UTF-8 bytes straight to stdout: the console code page (cp850...) would garble accents.
+    $ps = 'powershell.exe -NoProfile -NonInteractive -Command "$b=[Text.Encoding]::UTF8.GetBytes($env:PVEHV_ASKPASS); $o=[Console]::OpenStandardOutput(); $o.Write($b,0,$b.Length)"'
+    [IO.File]::WriteAllText($helper, "@echo off`r`n$ps`r`n", (New-Object Text.UTF8Encoding($false)))
+    $pub = (Get-Content "$Key.pub" -Raw).Trim()
+    $cmd = "umask 077; mkdir -p /root/.ssh; grep -qxF '$pub' /root/.ssh/authorized_keys 2>/dev/null || echo '$pub' >> /root/.ssh/authorized_keys"
+    $a = @('-p', "$Port", '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ConnectTimeout=15',
+           '-o', 'LogLevel=ERROR', '-o', 'PubkeyAuthentication=no', '-o', 'PreferredAuthentications=keyboard-interactive,password',
+           '-o', 'NumberOfPasswordPrompts=1', "root@$Ip", $cmd)
+    $saved = @{}
+    foreach ($n in 'PVEHV_ASKPASS', 'SSH_ASKPASS', 'SSH_ASKPASS_REQUIRE', 'DISPLAY') { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
+    try {
+        $env:PVEHV_ASKPASS = $Password; $env:SSH_ASKPASS = $helper; $env:SSH_ASKPASS_REQUIRE = 'force'
+        if (-not $env:DISPLAY) { $env:DISPLAY = 'localhost:0' }
+        return (Invoke-PveNative "$env:WINDIR\System32\OpenSSH\ssh.exe" $a)
+    } finally {
+        foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }
+        Remove-Item -Force $helper -ErrorAction SilentlyContinue
+    }
+}
+
+# First line of a remote command's output (no logging).
+function Get-PveSshOutput([string]$Key, [string]$Ip, [string]$Command, [int]$Port = 22) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $a = (Get-PveSshArgs $Key $Ip $Port) + @($Command)
+        $o = & "$env:WINDIR\System32\OpenSSH\ssh.exe" @a 2>$null | Select-Object -First 1
+        return [string]$o
+    } finally { $ErrorActionPreference = $old }
+}
+
+# Asks the wizard (UI thread) for the root password: the UI timer sees PveState.Prompt,
+# shows a dialog and answers in PveState.Password / PveState.Skip. $null without a UI.
+function Request-PvePassword([string]$Message) {
+    if (-not $script:PveState -or -not $script:PveState.ContainsKey('Prompt')) { return $null }
+    $script:PveState.Password = $null; $script:PveState.Skip = $false; $script:PveState.Prompt = $Message
+    while ($script:PveState.Prompt) { Test-PveCancel; Start-Sleep -Milliseconds 300 }
+    if ($script:PveState.Skip) { return $null }
+    $p = $script:PveState.Password; $script:PveState.Password = $null
+    return $p
+}
+
 function Invoke-PvePostInstall {
     param([hashtable]$S, [string]$Key, [string]$Ip, [string]$GuestDir, [int]$Port = 22)
     $scp = "$env:WINDIR\System32\OpenSSH\scp.exe"
@@ -572,11 +620,18 @@ function Install-PveAuto {
     if (-not $ip) { throw 'Adresse IP de la VM introuvable (voir la console de la VM).' }
     Write-PveLog "VM joignable : $ip"
 
-    Set-PveProgress 70 'Configuration pour Hyper-V (dépôts, intégration, réseau)'
-    Invoke-PvePostInstall $S $key $ip (Join-Path $InstallerDir 'guest')
+    Complete-PveSetup $S $key $ip $InstallerDir 70
+}
+
+# Post-install, reboot, wait for the web UI. Shared by the automatic mode and -Configure.
+function Complete-PveSetup {
+    param([hashtable]$S, [string]$Key, [string]$Ip, [string]$InstallerDir, [int]$StartPercent)
+    $name = Get-PveSshOutput $Key $Ip 'hostname'
+    Set-PveProgress $StartPercent 'Configuration pour Hyper-V (dépôts, intégration, réseau)'
+    Invoke-PvePostInstall $S $Key $Ip (Join-Path $InstallerDir 'guest')
 
     Set-PveProgress 90 'Redémarrage'
-    Invoke-PveSsh $key $ip 'systemctl reboot' | Out-Null
+    Invoke-PveSsh $Key $Ip 'systemctl reboot' | Out-Null
     Start-Sleep -Seconds 15
     $ip = Wait-PveVMReachable $S 8006 600
     if (-not $ip) { throw 'Interface web injoignable après le redémarrage.' }
@@ -584,26 +639,75 @@ function Install-PveAuto {
     Set-PveProgress 100 'Terminé'
     $url = "https://${ip}:8006"
     Write-PveLog "Interface web : $url (root / Linux PAM)"
-    if ($S.NetMode -eq 'dhcp') { Write-PveLog "Nom stable : https://$($S.Fqdn):8006 (DNS du Default Switch)" }
+    if ($S.NetMode -eq 'dhcp' -and $name) { Write-PveLog "Nom stable : https://$name.mshome.net:8006 (DNS du Default Switch)" }
     if ($script:PveState) { $script:PveState.Url = $url }
     return $url
 }
 
+# Configures for Hyper-V a Proxmox VE VM installed without this tool's key (native mode):
+# the root password (asked through $AskPassword) only installs the key, then the
+# automatic mode's post-install runs over SSH.
+function Invoke-PveConfigure {
+    param([hashtable]$S, [string]$InstallerDir, [scriptblock]$AskPassword, [int]$StartPercent = 5)
+    $vm = Get-VM -Name $S.VMName -ErrorAction SilentlyContinue
+    if (-not $vm) { throw "Aucune VM nommée '$($S.VMName)'." }
+    if ($vm.State -ne 'Running') { Write-PveLog "Démarrage de la VM '$($S.VMName)'"; Start-VM -Name $S.VMName }
+    $work = Join-Path $env:LOCALAPPDATA "ProxmoxHV\$($S.VMName)"
+    $key = New-PveSshKey $work
+
+    Set-PveProgress $StartPercent 'Recherche de la VM sur le réseau'
+    $ip = Wait-PveVMReachable $S 22 300
+    if (-not $ip) { throw 'Adresse IP de la VM introuvable, ou SSH fermé (voir la console de la VM).' }
+    Write-PveLog "VM joignable : $ip"
+
+    if ((Get-PveSshOutput $key $ip 'echo ok') -ne 'ok') {
+        Set-PveProgress ($StartPercent + 5) 'Installation de la clé SSH (mot de passe root)'
+        $msg = "Mot de passe root de Proxmox VE ($ip) :"
+        for ($try = 1; $try -le 3; $try++) {
+            $pw = & $AskPassword $msg
+            if (-not $pw) {
+                Write-PveLog "Configuration pour Hyper-V non effectuée. Pour la lancer plus tard : Install-Proxmox.exe -Configure $($S.VMName)" 'WARN'
+                Set-PveProgress 100 'Terminé (sans configuration pour Hyper-V)'
+                return $null
+            }
+            Install-PveSshKeyWithPassword $key $ip $pw | Out-Null
+            $pw = $null
+            if ((Get-PveSshOutput $key $ip 'echo ok') -eq 'ok') { break }
+            Write-PveLog 'Mot de passe refusé.' 'WARN'
+            $msg = "Mot de passe refusé. Mot de passe root de Proxmox VE ($ip) :"
+            if ($try -eq 3) { throw 'Mot de passe root refusé trois fois.' }
+        }
+    }
+    Write-PveLog 'Connexion SSH par clé établie.'
+    return (Complete-PveSetup $S $key $ip $InstallerDir ([math]::Max(20, $StartPercent + 10)))
+}
+
 function Install-PveNative {
-    param([hashtable]$S)
-    Set-PveProgress 10 'ISO Proxmox VE officielle'
+    param([hashtable]$S, [string]$InstallerDir)
+    Set-PveProgress 5 'ISO Proxmox VE officielle'
     $iso = Get-PveIso $S
-    Set-PveProgress 50 'Création de la VM Hyper-V'
+    Set-PveProgress 10 'Création de la VM Hyper-V'
     New-PveVM $S $iso $null | Out-Null
-    Set-PveProgress 80 'Démarrage sur l''ISO'
+    Set-PveProgress 15 'Démarrage sur l''ISO'
     Start-VM -Name $S.VMName
     Start-Process vmconnect.exe -ArgumentList 'localhost', $S.VMName
-    Set-PveProgress 100 'Terminé'
     Write-PveLog 'Installeur Proxmox officiel ouvert dans la console de la VM.'
     Write-PveLog 'Conseils pour l''installeur Proxmox :'
-    Write-PveLog '  - disque cible : /dev/sda ; la VM redémarre ensuite seule sur le disque ;'
-    Write-PveLog '  - réseau : l''installeur fige en IP statique l''adresse obtenue par DHCP. Le Default Switch change de sous-réseau'
-    Write-PveLog '    quand Windows redémarre : utilisez un commutateur avec un réseau fixe, ou repassez vmbr0 en DHCP après'
-    Write-PveLog '    l''installation (/etc/network/interfaces : iface vmbr0 inet dhcp) ;'
-    Write-PveLog '  - l''adresse de l''interface web s''affiche sur la console de la VM à la fin (https://<ip>:8006).'
+    Write-PveLog '  - clavier : choisissez la disposition avant de taper le mot de passe (sinon il est saisi en QWERTY) ;'
+    Write-PveLog '  - disque cible : /dev/sda ; la VM redémarre ensuite seule sur le disque.'
+
+    # Without a UI (-Unattended), stop here: -Configure can be run later.
+    if (-not ($script:PveState -and $script:PveState.ContainsKey('Prompt'))) {
+        Write-PveLog "Après l'installation : Install-Proxmox.exe -Configure $($S.VMName) (intégration Hyper-V, réseau DHCP)."
+        Set-PveProgress 100 'Terminé'
+        return
+    }
+    Set-PveProgress 20 'Installation en cours dans la console de la VM (en attente de la fin)'
+    $ip = Wait-PveVMReachable $S 8006 (4 * 3600)
+    if (-not $ip) { throw "L'installation n'est pas terminée après 4 h." }
+    Write-PveLog "Proxmox VE installé : https://${ip}:8006"
+    if ($script:PveState) { $script:PveState.Url = "https://${ip}:8006" }
+    Write-PveLog "L'installeur officiel a figé l'adresse DHCP en IP statique : elle cessera de fonctionner quand le Default Switch changera de sous-réseau."
+    $ask = { param($m) Request-PvePassword $m }
+    Invoke-PveConfigure $S $InstallerDir $ask 60 | Out-Null
 }

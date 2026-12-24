@@ -16,6 +16,7 @@
     .\ProxmoxInstaller.ps1 -DryRun -OutDir dir   genere answer.toml + answer.vhd, sans Hyper-V
     .\ProxmoxInstaller.ps1 -Render dir           captures des pages (tests)
     .\ProxmoxInstaller.ps1 -Remove Proxmox       supprime la VM, ses disques et ses fichiers de travail
+    .\ProxmoxInstaller.ps1 -Configure Proxmox    configure pour Hyper-V une VM installée en mode natif (mot de passe root)
 #>
 [CmdletBinding()]
 param(
@@ -24,7 +25,8 @@ param(
     [switch]$DryRun,
     [string]$OutDir,
     [string]$Render,
-    [string]$Remove
+    [string]$Remove,
+    [string]$Configure
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,7 +35,7 @@ $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 $S = Get-PveDefaults
 if ($Config) {
-    $j = Get-Content $Config -Raw | ConvertFrom-Json
+    $j = Get-Content $Config -Raw -Encoding UTF8 | ConvertFrom-Json
     foreach ($p in $j.PSObject.Properties) { $S[$p.Name] = $p.Value }
 }
 
@@ -61,6 +63,7 @@ if (-not $Render -and -not $pre.Admin) {
     if ($Config) { $argList += @('-Config', "`"$Config`"") }
     if ($Unattended) { $argList += '-Unattended' }
     if ($Remove) { $argList += @('-Remove', "`"$Remove`""); $Unattended = $true }
+    if ($Configure) { $argList += @('-Configure', "`"$Configure`""); $Unattended = $true }
     $style = if ($Unattended) { 'Normal' } else { 'Hidden' }
     if (-not $Unattended) { $argList = @('-WindowStyle', 'Hidden') + $argList }
     Start-Process powershell.exe -Verb RunAs -WindowStyle $style -ArgumentList $argList
@@ -70,6 +73,38 @@ if (-not $Render -and -not $pre.Admin) {
 $logDir = Join-Path $env:LOCALAPPDATA 'ProxmoxHV'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $script:PveLogFile = Join-Path $logDir ('install-{0}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+
+# Small modal dialog asking for the root password; $null if cancelled.
+function Show-PvePasswordDialog([string]$Message) {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $d = New-Object Windows.Forms.Form
+    $d.Text = 'Proxmox VE - configuration pour Hyper-V'; $d.FormBorderStyle = 'FixedDialog'; $d.StartPosition = 'CenterScreen'
+    $d.MaximizeBox = $false; $d.MinimizeBox = $false; $d.TopMost = $true; $d.ClientSize = New-Object Drawing.Size(460, 175)
+    $d.Font = New-Object Drawing.Font('Segoe UI', 9.5)
+    $ico = Join-Path $Here 'proxmox.ico'; if (Test-Path $ico) { $d.Icon = New-Object Drawing.Icon($ico) }
+    $l = New-Object Windows.Forms.Label; $l.Text = $Message; $l.SetBounds(15, 12, 430, 22); $d.Controls.Add($l)
+    $t = New-Object Windows.Forms.TextBox; $t.UseSystemPasswordChar = $true; $t.SetBounds(15, 38, 430, 24); $d.Controls.Add($t)
+    $n = New-Object Windows.Forms.Label; $n.ForeColor = [Drawing.Color]::DimGray; $n.SetBounds(15, 68, 430, 50)
+    $n.Text = "Utilisé une seule fois pour installer la clé SSH de l'installeur dans Proxmox, puis oublié. Ensuite : réseau en DHCP, intégration Hyper-V, pont NAT vmbr1, dépôts, mise à jour (~3 min)."
+    $d.Controls.Add($n)
+    $ok = New-Object Windows.Forms.Button; $ok.Text = 'Configurer'; $ok.SetBounds(245, 132, 100, 30); $ok.DialogResult = 'OK'
+    $no = New-Object Windows.Forms.Button; $no.Text = 'Plus tard'; $no.SetBounds(350, 132, 95, 30); $no.DialogResult = 'Cancel'
+    $d.Controls.AddRange(@($ok, $no)); $d.AcceptButton = $ok; $d.CancelButton = $no
+    $d.Add_Shown({ $t.Focus() })
+    $r = $d.ShowDialog(); $pw = $t.Text; $d.Dispose()
+    if ($r -eq 'OK' -and $pw) { return $pw } else { return $null }
+}
+
+if ($Configure) {
+    Import-Module Hyper-V
+    $S.VMName = $Configure
+    try {
+        $url = Invoke-PveConfigure $S $Here { param($m) Show-PvePasswordDialog $m }
+        if ($url) { Write-Host "`nProxmox VE est configuré pour Hyper-V : $url" -ForegroundColor Green }
+    } catch { Write-Host "`nÉchec : $($_.Exception.Message)" -ForegroundColor Red }
+    Write-Host 'Appuyez sur Entrée pour fermer.'; [void](Read-Host)
+    exit 0
+}
 
 if ($Remove) {
     Import-Module Hyper-V
@@ -82,7 +117,7 @@ if ($Unattended) {
     $errs = Test-PveSettings $S
     if ($errs.Count) { $errs | ForEach-Object { Write-Host "ERREUR: $_" -ForegroundColor Red }; exit 1 }
     if (-not $pre.Ready) { Write-Host 'Prérequis non remplis (Hyper-V, administrateur, OpenSSH).' -ForegroundColor Red; exit 1 }
-    if ($S.Mode -eq 'native') { Install-PveNative $S } else { Install-PveAuto $S $Here }
+    if ($S.Mode -eq 'native') { Install-PveNative $S $Here } else { Install-PveAuto $S $Here }
     exit 0
 }
 
@@ -405,7 +440,7 @@ $btnNext.Add_Click({
 $btnBack.Add_Click({ $vis = Get-Visible; $pos = [array]::IndexOf($vis, $script:cur); if ($pos -gt 0) { Show-Page $vis[$pos - 1] } })
 
 # ------------------------------------------------------------------ background install
-$state = [hashtable]::Synchronized(@{ Percent = 0; SubPercent = 0; Status = ''; Done = $false; Error = $null; Url = $null; Cancel = $false })
+$state = [hashtable]::Synchronized(@{ Percent = 0; SubPercent = 0; Status = ''; Done = $false; Error = $null; Url = $null; Cancel = $false; Prompt = $null; Password = $null; Skip = $false })
 $queue = New-Object Collections.Concurrent.ConcurrentQueue[string]
 $script:ps = $null
 
@@ -421,7 +456,7 @@ function Start-Install {
         $script:PveState = $State; $script:PveLogQueue = $Queue; $script:PveLogFile = $LogFile
         try {
             Import-Module Hyper-V -ErrorAction SilentlyContinue
-            if ($Settings.Mode -eq 'native') { Install-PveNative $Settings } else { Install-PveAuto $Settings $Here | Out-Null }
+            if ($Settings.Mode -eq 'native') { Install-PveNative $Settings $Here } else { Install-PveAuto $Settings $Here | Out-Null }
         } catch {
             $State.Error = $_.Exception.Message
             Write-PveLog $_.Exception.Message 'ERROR'
@@ -433,7 +468,16 @@ function Start-Install {
 }
 
 $timer = New-Object Windows.Forms.Timer; $timer.Interval = 500
+$script:prompting = $false
 $timer.Add_Tick({
+    # Root password requested by the background install (native mode): modal dialog.
+    if ($state.Prompt -and -not $script:prompting) {
+        $script:prompting = $true
+        try {
+            $pw = Show-PvePasswordDialog $state.Prompt
+            if ($pw) { $state.Password = $pw } else { $state.Skip = $true }
+        } finally { $state.Prompt = $null; $script:prompting = $false }
+    }
     $line = $null
     while ($queue.TryDequeue([ref]$line)) { $logBox.AppendText($line + "`r`n") }
     $bar.Value = [math]::Min(100, [math]::Max(0, [int]$state.Percent))

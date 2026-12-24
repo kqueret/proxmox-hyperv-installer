@@ -11,7 +11,7 @@ Install **Proxmox VE** in a Hyper-V virtual machine on Windows, from the **offic
 5. Configures Proxmox for Hyper-V: integration services (`hyperv-daemons`), vmbr0 on DHCP, vmbr1 NAT bridge for guests, *no-subscription* repository, upgrade.
 6. Shows the web UI address: `https://proxmox.mshome.net:8006`.
 
-**Native mode** only creates the VM and boots it on the ISO: the official installer opens in the Hyper-V console and you drive it yourself.
+**Native mode** creates the VM and boots it on the ISO: the official installer opens in the Hyper-V console and you drive it yourself. When the install is done, the wizard asks for the root password once and applies the same Hyper-V configuration as the automatic mode. You can also skip that step and run `-Configure` later.
 
 Tested on Windows 11 Pro with the *Default Switch*: a complete unattended install takes **7 minutes**.
 
@@ -43,6 +43,7 @@ Log in to the web UI as `root` with the chosen password, realm *Linux PAM*. The 
 With an argument, the executable opens a console:
 
 ```
+Install-Proxmox.exe -Configure Proxmox              configure a natively installed VM for Hyper-V (asks for the root password)
 Install-Proxmox.exe -Remove Proxmox                 delete the VM, its disks and its work files
 Install-Proxmox.exe -Config conf.json               wizard with pre-filled answers
 Install-Proxmox.exe -Config conf.json -Unattended   no user interface
@@ -66,6 +67,7 @@ The automation only uses the official ISO. It does not rebuild it: the Proxmox t
 - Disk activity on the VHDX confirms the install has started (up to 4 attempts). The answer file sets `reboot-mode = "power-off"`, so the VM turning off marks the end of the install.
 - The answer disk, which holds the root password, and the ISO are then removed.
 - `answer.toml` adds an SSH key generated on Windows. The post-install step runs over `scp.exe`/`ssh.exe` (`src/guest/postinstall.sh`).
+- Native mode: the root password reaches `ssh.exe` through `SSH_ASKPASS`, from an environment variable read by a small helper. It is never written to disk nor shown on a command line, and it is only used to install the installer's SSH key.
 - Finding the VM address: Hyper-V KVP, then ARP by MAC address, a ping sweep of the vEthernet subnet, and finally the `*.mshome.net` DNS name.
 
 ## Development
@@ -96,7 +98,7 @@ Two earlier approaches are kept in the `archive/multi-approaches` tag: a prebuil
 
 ## Known limitations
 
-- Native mode has not been run end to end yet.
+- Native mode: the official installer turns the DHCP lease into a static address, which stops working when the Default Switch changes subnet on a Windows restart. The `-Configure` step, offered at the end of the native install, switches it back to DHCP.
 - The wait times (25 s before the menu, 90 s before the shell) were only measured on one machine.
 - `disk-list = ["sda"]` assumes the system VHDX is the first SCSI disk, which is the case in the VM the installer creates.
 - The root password is stored in plain text in `answer.toml`, on a VHD deleted at the end of the install. With `-Config`, it is also in plain text in the JSON file.
