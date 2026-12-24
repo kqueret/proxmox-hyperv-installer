@@ -8,12 +8,14 @@ Install **Proxmox VE** in a Hyper-V virtual machine on Windows, from the **offic
 2. Asks the questions of the Proxmox installer: license, disk and filesystem, country, time zone, keyboard, root password, email, network.
 3. Creates the Hyper-V VM: Generation 2, Secure Boot (*Microsoft UEFI CA* template), nested virtualization, dynamic VHDX.
 4. Runs the official installer **unattended**. The ISO is not modified.
-5. Configures Proxmox for Hyper-V: integration services (`hyperv-daemons`), vmbr0 on DHCP, vmbr1 NAT bridge for guests, *no-subscription* repository, upgrade.
-6. Shows the web UI address: `https://proxmox.mshome.net:8006`.
+5. Configures Proxmox for Hyper-V: integration services (`hyperv-daemons`), vmbr0 on DHCP, vmbr1 NAT bridge for guests, *no-subscription* repositories, upgrade. See [What the configuration changes](#what-the-configuration-changes).
+6. Shows the web UI address: `https://<hostname>.mshome.net:8006`, for example `https://proxmox.mshome.net:8006` with the default name.
 
 **Native mode** creates the VM and boots it on the ISO: the official installer opens in the Hyper-V console and you drive it yourself. When the install is done, the wizard asks for the root password once and applies the same Hyper-V configuration as the automatic mode. You can also skip that step and run `-Configure` later.
 
-Tested on Windows 11 Pro with the *Default Switch*: a complete unattended install takes **7 minutes**.
+Tested on Windows 11 Pro with the *Default Switch*:
+- automatic mode: a complete unattended install takes **7 minutes**;
+- native mode: about 8 minutes, including the manual install in the console and the configuration that follows.
 
 > The wizard's user interface is in French.
 
@@ -70,11 +72,26 @@ The automation only uses the official ISO. It does not rebuild it: the Proxmox t
 - Native mode: the root password reaches `ssh.exe` through `SSH_ASKPASS`, from an environment variable read by a small helper. It is never written to disk nor shown on a command line, and it is only used to install the installer's SSH key.
 - Finding the VM address: Hyper-V KVP, then ARP by MAC address, a ping sweep of the vEthernet subnet, and finally the `*.mshome.net` DNS name.
 
+## What the configuration changes
+
+After the install, `src/guest/postinstall.sh` runs once inside Proxmox over SSH, as root. It runs in automatic mode, with `-Configure`, and at the end of native mode. Every step is printed in the log as `PVEHV-STEP:`.
+
+| Step | Change |
+|---|---|
+| Repositories | `pve-enterprise` is disabled: it answers 401 without a subscription. `pve-no-subscription` is added. Ceph switches to its no-subscription component. |
+| Packages | `apt-get update`, then `full-upgrade`, which keeps existing configuration files. |
+| Hyper-V integration | `hyperv-daemons`: KVP (Hyper-V sees the VM address), VSS, file copy. |
+| Boot | The Hyper-V drivers (`hv_vmbus`, `hv_storvsc`, `hv_netvsc`, `hv_utils`) go into the initramfs. A signed copy of GRUB is placed at `\EFI\BOOT\BOOTX64.EFI`, so the VM still boots if its UEFI boot entries are lost. |
+| Network | Only on the Default Switch: the `vmbr0` stanza goes from the static address frozen by the installer to DHCP, in place. Other interfaces, bridges and VLANs are kept. A `pve-hv-hosts` service updates `/etc/hosts` with the current address at each boot. On any other switch, a static address is kept. |
+| Guest NAT bridge | `vmbr1`, `10.111.0.1/24`, with forwarding and masquerading through `vmbr0`, added if missing. Guests use static addresses in `10.111.0.0/24`. |
+
+The original network file is saved as `/etc/network/interfaces.pvehv-orig`. The script is safe to run twice. The VM reboots afterwards.
+
 ## Development
 
 ```
 src/                    the installer (embedded as is in the executable)
-  ProxmoxInstaller.ps1  WinForms wizard + -DryRun/-Unattended/-Remove/-Render modes
+  ProxmoxInstaller.ps1  WinForms wizard + -Configure/-Remove/-DryRun/-Unattended/-Render modes
   lib/Engine.ps1        ISO, answer.toml, Hyper-V VM, keyboard, SSH, post-install
   lib/AnswerDisk.ps1    fixed FAT16 VHD in plain .NET
   guest/                scripts run inside Proxmox after the install
@@ -88,8 +105,8 @@ tests/api-test.sh       creates containers and VMs through the API of an install
 Build a release:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1 -Version 0.1.0      # Windows
-./package.sh 0.1.0                                                     # or from WSL
+powershell -ExecutionPolicy Bypass -File build.ps1 -Version 1.2.3      # Windows
+./package.sh 1.2.3                                                     # or from WSL
 ```
 
 To test a new ISO without Hyper-V, see [tests/qemu/README.md](tests/qemu/README.md).
@@ -98,7 +115,8 @@ Two earlier approaches are kept in the `archive/multi-approaches` tag: a prebuil
 
 ## Known limitations
 
-- Native mode: the official installer turns the DHCP lease into a static address, which stops working when the Default Switch changes subnet on a Windows restart. The `-Configure` step, offered at the end of the native install, switches it back to DHCP.
+- Native mode: the official installer turns the DHCP lease into a static address, which stops working when the Default Switch changes subnet on a Windows restart. The configuration step, offered at the end of the native install or run with `-Configure`, switches it back to DHCP. If you skip it, the address and the `*.mshome.net` name stay stale.
+- Keeping a static address on a switch other than the Default Switch was only tested on sample network files, not on a real Hyper-V external or internal switch.
 - The wait times (25 s before the menu, 90 s before the shell) were only measured on one machine.
 - `disk-list = ["sda"]` assumes the system VHDX is the first SCSI disk, which is the case in the VM the installer creates.
 - The root password is stored in plain text in `answer.toml`, on a VHD deleted at the end of the install. With `-Config`, it is also in plain text in the JSON file.
