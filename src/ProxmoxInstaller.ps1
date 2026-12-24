@@ -1,22 +1,22 @@
 ﻿<#
 .SYNOPSIS
-    Installeur Windows de Proxmox VE dans Hyper-V.
+    Windows installer for Proxmox VE in Hyper-V.
 
 .DESCRIPTION
-    Assistant graphique qui telecharge l'ISO officielle de Proxmox VE, pose les
-    questions de l'installeur Proxmox (licence, disque, localisation, mot de
-    passe, reseau), cree la VM Hyper-V et pilote l'installation automatique,
-    puis configure Proxmox pour Hyper-V.
-    Mode "natif" : la VM demarre simplement sur l'ISO et l'installeur officiel
-    s'ouvre dans la console.
+    Wizard that downloads the official Proxmox VE ISO, asks the questions of the
+    Proxmox installer (license, disk, location, password, network), creates the
+    Hyper-V VM, drives the unattended installation, then configures Proxmox for
+    Hyper-V.
+    Native mode: the VM boots on the ISO and the official installer opens in the
+    VM console; the Hyper-V configuration is offered afterwards.
 
-    .\ProxmoxInstaller.ps1                       assistant graphique
-    .\ProxmoxInstaller.ps1 -Config x.json        assistant pre-rempli
-    .\ProxmoxInstaller.ps1 -Config x.json -Unattended   sans interface
-    .\ProxmoxInstaller.ps1 -DryRun -OutDir dir   genere answer.toml + answer.vhd, sans Hyper-V
-    .\ProxmoxInstaller.ps1 -Render dir           captures des pages (tests)
-    .\ProxmoxInstaller.ps1 -Remove Proxmox       supprime la VM, ses disques et ses fichiers de travail
-    .\ProxmoxInstaller.ps1 -Configure Proxmox    configure pour Hyper-V une VM installée en mode natif (mot de passe root)
+    .\ProxmoxInstaller.ps1                       wizard
+    .\ProxmoxInstaller.ps1 -Config x.json        wizard with pre-filled answers
+    .\ProxmoxInstaller.ps1 -Config x.json -Unattended   no user interface
+    .\ProxmoxInstaller.ps1 -DryRun -OutDir dir   write answer.toml + answer.vhd only, no Hyper-V needed
+    .\ProxmoxInstaller.ps1 -Render dir           screenshots of the pages (tests)
+    .\ProxmoxInstaller.ps1 -Remove Proxmox       delete the VM, its disks and its work files
+    .\ProxmoxInstaller.ps1 -Configure Proxmox    configure a natively installed VM for Hyper-V (asks for the root password)
 #>
 [CmdletBinding()]
 param(
@@ -44,13 +44,13 @@ if ($DryRun) {
     if (-not $OutDir) { $OutDir = Join-Path $env:TEMP 'pvehv-dryrun' }
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
     $errs = Test-PveSettings $S
-    if ($errs.Count) { $errs | ForEach-Object { Write-Host "ERREUR: $_" -ForegroundColor Red }; exit 1 }
+    if ($errs.Count) { $errs | ForEach-Object { Write-Host "ERROR: $_" -ForegroundColor Red }; exit 1 }
     $key = New-PveSshKey (Join-Path $OutDir 'ssh')
     $toml = New-PveAnswerToml $S (Get-Content "$key.pub" -Raw)
     [IO.File]::WriteAllText((Join-Path $OutDir 'answer.toml'), $toml)
     . (Join-Path $Here 'lib\AnswerDisk.ps1')
     New-AnswerVhd -Path (Join-Path $OutDir 'answer.vhd') -Files @{ 'answer.toml' = [Text.Encoding]::UTF8.GetBytes($toml) }
-    Write-Host "answer.toml, answer.vhd et cle SSH ecrits dans $OutDir"
+    Write-Host "answer.toml, answer.vhd and SSH key written to $OutDir"
     $pre = Test-PvePrereqs
     $pre.GetEnumerator() | ForEach-Object { '{0,-15} {1}' -f $_.Key, ($_.Value -join ', ') }
     exit 0
@@ -58,6 +58,8 @@ if ($DryRun) {
 
 # ------------------------------------------------------------------ elevation
 $pre = Test-PvePrereqs
+# Screenshots are taken unelevated; the wizard itself always runs elevated.
+if ($Render) { $pre.Admin = $true }
 if (-not $Render -and -not $pre.Admin) {
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', "`"$($MyInvocation.MyCommand.Path)`"")
     if ($Config) { $argList += @('-Config', "`"$Config`"") }
@@ -78,17 +80,17 @@ $script:PveLogFile = Join-Path $logDir ('install-{0}.log' -f (Get-Date -Format '
 function Show-PvePasswordDialog([string]$Message) {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     $d = New-Object Windows.Forms.Form
-    $d.Text = 'Proxmox VE - configuration pour Hyper-V'; $d.FormBorderStyle = 'FixedDialog'; $d.StartPosition = 'CenterScreen'
+    $d.Text = 'Proxmox VE - Hyper-V configuration'; $d.FormBorderStyle = 'FixedDialog'; $d.StartPosition = 'CenterScreen'
     $d.MaximizeBox = $false; $d.MinimizeBox = $false; $d.TopMost = $true; $d.ClientSize = New-Object Drawing.Size(460, 175)
     $d.Font = New-Object Drawing.Font('Segoe UI', 9.5)
     $ico = Join-Path $Here 'proxmox.ico'; if (Test-Path $ico) { $d.Icon = New-Object Drawing.Icon($ico) }
     $l = New-Object Windows.Forms.Label; $l.Text = $Message; $l.SetBounds(15, 12, 430, 22); $d.Controls.Add($l)
     $t = New-Object Windows.Forms.TextBox; $t.UseSystemPasswordChar = $true; $t.SetBounds(15, 38, 430, 24); $d.Controls.Add($t)
     $n = New-Object Windows.Forms.Label; $n.ForeColor = [Drawing.Color]::DimGray; $n.SetBounds(15, 68, 430, 50)
-    $n.Text = "Utilisé une seule fois pour installer la clé SSH de l'installeur dans Proxmox, puis oublié. Ensuite : intégration Hyper-V, réseau (DHCP sur le Default Switch), pont NAT vmbr1, dépôts, mise à jour (~3 min)."
+    $n.Text = "Used once to install the installer's SSH key in Proxmox, then forgotten. Then: Hyper-V integration, network (DHCP on the Default Switch), vmbr1 NAT bridge, repositories, upgrade (~3 min)."
     $d.Controls.Add($n)
-    $ok = New-Object Windows.Forms.Button; $ok.Text = 'Configurer'; $ok.SetBounds(245, 132, 100, 30); $ok.DialogResult = 'OK'
-    $no = New-Object Windows.Forms.Button; $no.Text = 'Plus tard'; $no.SetBounds(350, 132, 95, 30); $no.DialogResult = 'Cancel'
+    $ok = New-Object Windows.Forms.Button; $ok.Text = 'Configure'; $ok.SetBounds(245, 132, 100, 30); $ok.DialogResult = 'OK'
+    $no = New-Object Windows.Forms.Button; $no.Text = 'Later'; $no.SetBounds(350, 132, 95, 30); $no.DialogResult = 'Cancel'
     $d.Controls.AddRange(@($ok, $no)); $d.AcceptButton = $ok; $d.CancelButton = $no
     $d.Add_Shown({ $t.Focus() })
     $r = $d.ShowDialog(); $pw = $t.Text; $d.Dispose()
@@ -100,23 +102,23 @@ if ($Configure) {
     $S.VMName = $Configure
     try {
         $url = Invoke-PveConfigure $S $Here { param($m) Show-PvePasswordDialog $m }
-        if ($url) { Write-Host "`nProxmox VE est configuré pour Hyper-V : $url" -ForegroundColor Green }
-    } catch { Write-Host "`nÉchec : $($_.Exception.Message)" -ForegroundColor Red }
-    Write-Host 'Appuyez sur Entrée pour fermer.'; [void](Read-Host)
+        if ($url) { Write-Host "`nProxmox VE is configured for Hyper-V: $url" -ForegroundColor Green }
+    } catch { Write-Host "`nFailed: $($_.Exception.Message)" -ForegroundColor Red }
+    Write-Host 'Press Enter to close.'; [void](Read-Host)
     exit 0
 }
 
 if ($Remove) {
     Import-Module Hyper-V
     Remove-PveVM $Remove
-    Write-Host 'Terminé. Appuyez sur Entrée pour fermer.'; [void](Read-Host)
+    Write-Host 'Done. Press Enter to close.'; [void](Read-Host)
     exit 0
 }
 
 if ($Unattended) {
     $errs = Test-PveSettings $S
-    if ($errs.Count) { $errs | ForEach-Object { Write-Host "ERREUR: $_" -ForegroundColor Red }; exit 1 }
-    if (-not $pre.Ready) { Write-Host 'Prérequis non remplis (Hyper-V, administrateur, OpenSSH).' -ForegroundColor Red; exit 1 }
+    if ($errs.Count) { $errs | ForEach-Object { Write-Host "ERROR: $_" -ForegroundColor Red }; exit 1 }
+    if (-not $pre.Ready) { Write-Host 'Requirements not met (Hyper-V, administrator, OpenSSH).' -ForegroundColor Red; exit 1 }
     if ($S.Mode -eq 'native') { Install-PveNative $S $Here } else { Install-PveAuto $S $Here }
     exit 0
 }
@@ -142,7 +144,7 @@ $fontB = New-Object Drawing.Font('Segoe UI', 9.5, [Drawing.FontStyle]::Bold)
 $fontT = New-Object Drawing.Font('Segoe UI Semibold', 15)
 
 $form = New-Object Windows.Forms.Form
-$form.Text = 'Proxmox VE pour Hyper-V - Installation'
+$form.Text = 'Proxmox VE for Hyper-V - Setup'
 $form.ClientSize = New-Object Drawing.Size(900, 600)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedDialog'; $form.MaximizeBox = $false
@@ -154,16 +156,16 @@ $side = New-Object Windows.Forms.Panel
 $side.SetBounds(0, 0, 210, 600); $side.BackColor = [Drawing.Color]::FromArgb(36, 36, 36)
 $form.Controls.Add($side)
 $brand = New-Object Windows.Forms.Label
-$brand.Text = "PROXMOX VE`npour Hyper-V"; $brand.ForeColor = $orange
+$brand.Text = "PROXMOX VE`nfor Hyper-V"; $brand.ForeColor = $orange
 $brand.Font = New-Object Drawing.Font('Segoe UI', 13, [Drawing.FontStyle]::Bold)
 $brand.SetBounds(18, 18, 190, 60); $side.Controls.Add($brand)
 
 $content = New-Object Windows.Forms.Panel
 $content.SetBounds(230, 20, 650, 500); $form.Controls.Add($content)
 
-$btnBack = New-Object Windows.Forms.Button; $btnBack.Text = '< Précédent'; $btnBack.SetBounds(560, 550, 100, 32)
-$btnNext = New-Object Windows.Forms.Button; $btnNext.Text = 'Suivant >'; $btnNext.SetBounds(670, 550, 100, 32)
-$btnCancel = New-Object Windows.Forms.Button; $btnCancel.Text = 'Annuler'; $btnCancel.SetBounds(780, 550, 100, 32)
+$btnBack = New-Object Windows.Forms.Button; $btnBack.Text = '< Back'; $btnBack.SetBounds(560, 550, 100, 32)
+$btnNext = New-Object Windows.Forms.Button; $btnNext.Text = 'Next >'; $btnNext.SetBounds(670, 550, 100, 32)
+$btnCancel = New-Object Windows.Forms.Button; $btnCancel.Text = 'Cancel'; $btnCancel.SetBounds(780, 550, 100, 32)
 $btnNext.BackColor = $orange; $btnNext.ForeColor = [Drawing.Color]::White; $btnNext.FlatStyle = 'Flat'
 $form.Controls.AddRange(@($btnBack, $btnNext, $btnCancel))
 
@@ -211,118 +213,118 @@ function Add-Note($page, [string]$text, [int]$y, [int]$h = 40) {
     $l.SetBounds(0, $y, 640, $h); $page.Controls.Add($l); return $l
 }
 
-# ---- 1. Bienvenue
-$pWelcome = New-Page 'Bienvenue' "Cet assistant installe Proxmox VE dans une machine virtuelle Hyper-V, à partir de l'ISO officielle téléchargée sur proxmox.com."
+# ---- 1. Welcome
+$pWelcome = New-Page 'Welcome' "This wizard installs Proxmox VE in a Hyper-V virtual machine, from the official ISO downloaded from proxmox.com."
 $preBox = New-Object Windows.Forms.Label; $preBox.SetBounds(0, 90, 640, 130); $preBox.Font = New-Object Drawing.Font('Consolas', 9.5)
 $pWelcome.Controls.Add($preBox)
 $ok = { param($b) if ($b) { '[OK] ' } else { '[!!] ' } }
-$preBox.Text = (& $ok $pre.EditionOk) + "Édition Windows : $($pre.Edition)`n" +
-    (& $ok $pre.HyperV) + "Rôle Hyper-V" + $(if (-not $pre.HyperV) { ' : à activer (PowerShell admin : Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All, puis redémarrage)' } else { '' }) + "`n" +
-    (& $ok $pre.Admin) + "Droits administrateur`n" +
-    (& $ok $pre.Ssh) + "Client OpenSSH de Windows (post-installation)`n" +
-    (& $ok $pre.Virtualization) + "Hyperviseur actif"
-Add-Label $pWelcome "Type d'installation :" 240 0 300 | Out-Null
+$preBox.Text = (& $ok $pre.EditionOk) + "Windows edition: $($pre.Edition)`n" +
+    (& $ok $pre.HyperV) + "Hyper-V role" + $(if (-not $pre.HyperV) { ': not enabled (elevated PowerShell: Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All, then restart)' } else { '' }) + "`n" +
+    (& $ok $pre.Admin) + "Administrator rights`n" +
+    (& $ok $pre.Ssh) + "Windows OpenSSH client (post-install)`n" +
+    (& $ok $pre.Virtualization) + "Hypervisor running"
+Add-Label $pWelcome 'Installation type:' 240 0 300 | Out-Null
 $rbAuto = New-Object Windows.Forms.RadioButton; $rbAuto.SetBounds(10, 268, 620, 24); $rbAuto.Font = $fontB
-$rbAuto.Text = 'Automatique (recommandé)'; $rbAuto.Checked = ($S.Mode -eq 'auto'); $pWelcome.Controls.Add($rbAuto)
-Add-Note $pWelcome "L'assistant pose les questions de l'installeur Proxmox, installe sans intervention puis configure Proxmox pour Hyper-V (intégration, réseau DHCP, dépôts)." 294 40 | ForEach-Object { $_.Left = 28; $_.Width = 600 }
+$rbAuto.Text = 'Automatic (recommended)'; $rbAuto.Checked = ($S.Mode -eq 'auto'); $pWelcome.Controls.Add($rbAuto)
+Add-Note $pWelcome "The wizard asks the questions of the Proxmox installer, installs unattended, then configures Proxmox for Hyper-V (integration, DHCP network, repositories)." 294 40 | ForEach-Object { $_.Left = 28; $_.Width = 600 }
 $rbNative = New-Object Windows.Forms.RadioButton; $rbNative.SetBounds(10, 344, 620, 24); $rbNative.Font = $fontB
-$rbNative.Text = 'Native : démarrer la VM sur l''ISO'; $rbNative.Checked = ($S.Mode -eq 'native'); $pWelcome.Controls.Add($rbNative)
-Add-Note $pWelcome "La VM est créée et démarre sur l'ISO : l'installeur officiel de Proxmox s'ouvre dans la console Hyper-V et vous l'utilisez vous-même. Aucune configuration supplémentaire." 370 40 | ForEach-Object { $_.Left = 28; $_.Width = 600 }
+$rbNative.Text = 'Native: boot the VM on the ISO'; $rbNative.Checked = ($S.Mode -eq 'native'); $pWelcome.Controls.Add($rbNative)
+Add-Note $pWelcome "The VM is created and boots on the ISO: the official Proxmox installer opens in the Hyper-V console and you drive it yourself. The Hyper-V configuration is offered when the install is done." 370 40 | ForEach-Object { $_.Left = 28; $_.Width = 600 }
 
-# ---- 2. Licence
-$pEula = New-Page 'Contrat de licence' 'Proxmox VE est un logiciel libre publié par Proxmox Server Solutions GmbH.'
+# ---- 2. License
+$pEula = New-Page 'License agreement' 'Proxmox VE is free software published by Proxmox Server Solutions GmbH.'
 $eula = New-Object Windows.Forms.TextBox; $eula.Multiline = $true; $eula.ReadOnly = $true; $eula.ScrollBars = 'Vertical'
 $eula.SetBounds(0, 90, 640, 300); $eula.BackColor = [Drawing.Color]::WhiteSmoke
-$eula.Text = "Proxmox VE est distribué sous licence GNU Affero General Public License v3 (AGPLv3).`r`n`r`n" +
-    "Le contrat de licence utilisateur final (CLUF / EULA) complet est fourni dans l'ISO (fichier EULA) et affiché par l'installeur officiel. " +
-    "Il est aussi consultable sur https://www.proxmox.com/en/about/legal`r`n`r`n" +
-    "Points essentiels :`r`n" +
-    " - le logiciel est fourni sans garantie ;`r`n" +
-    " - le dépôt 'enterprise' et le support nécessitent un abonnement ; sans abonnement, cet assistant active le dépôt 'pve-no-subscription' (option modifiable) ;`r`n" +
-    " - les marques Proxmox appartiennent a Proxmox Server Solutions GmbH.`r`n`r`n" +
-    "Cet assistant n'est pas un produit Proxmox : il automatise l'installeur officiel, sans le modifier."
+$eula.Text = "Proxmox VE is distributed under the GNU Affero General Public License v3 (AGPLv3).`r`n`r`n" +
+    "The full end user license agreement (EULA) is on the ISO (EULA file) and is shown by the official installer. " +
+    "It is also available at https://www.proxmox.com/en/about/legal`r`n`r`n" +
+    "Key points:`r`n" +
+    " - the software comes with no warranty;`r`n" +
+    " - the 'enterprise' repository and support require a subscription; without one, this wizard enables the 'pve-no-subscription' repository (optional);`r`n" +
+    " - the Proxmox trademarks belong to Proxmox Server Solutions GmbH.`r`n`r`n" +
+    "This wizard is not a Proxmox product: it automates the official installer without modifying it."
 $pEula.Controls.Add($eula)
-$cbEula = Add-Check $pEula "J'accepte le contrat de licence de Proxmox VE" 400 $S.EulaAccepted
+$cbEula = Add-Check $pEula 'I accept the Proxmox VE license agreement' 400 $S.EulaAccepted
 
 # ---- 3. ISO
-$pIso = New-Page 'Image ISO' "L'ISO officielle est téléchargée depuis enterprise.proxmox.com et vérifiée (SHA256)."
-$rbDl = New-Object Windows.Forms.RadioButton; $rbDl.Text = 'Télécharger la version :'; $rbDl.SetBounds(0, 90, 190, 24); $rbDl.Checked = -not $S.IsoPath
+$pIso = New-Page 'ISO image' 'The official ISO is downloaded from enterprise.proxmox.com and verified (SHA256).'
+$rbDl = New-Object Windows.Forms.RadioButton; $rbDl.Text = 'Download version:'; $rbDl.SetBounds(0, 90, 190, 24); $rbDl.Checked = -not $S.IsoPath
 $pIso.Controls.Add($rbDl)
 $cbVer = New-Object Windows.Forms.ComboBox; $cbVer.DropDownStyle = 'DropDownList'; $cbVer.SetBounds(200, 90, 300, 24); $pIso.Controls.Add($cbVer)
-[void]$cbVer.Items.Add('(dernière version)'); $cbVer.SelectedIndex = 0
-$btnRefresh = New-Object Windows.Forms.Button; $btnRefresh.Text = 'Lister'; $btnRefresh.SetBounds(510, 89, 80, 26); $pIso.Controls.Add($btnRefresh)
-$txtIsoDir = Add-Text $pIso 'Dossier de téléchargement :' 124 $S.IsoDir 300
-$rbLocal = New-Object Windows.Forms.RadioButton; $rbLocal.Text = 'Utiliser une ISO locale :'; $rbLocal.SetBounds(0, 170, 190, 24); $rbLocal.Checked = [bool]$S.IsoPath
+[void]$cbVer.Items.Add('(latest)'); $cbVer.SelectedIndex = 0
+$btnRefresh = New-Object Windows.Forms.Button; $btnRefresh.Text = 'List'; $btnRefresh.SetBounds(510, 89, 80, 26); $pIso.Controls.Add($btnRefresh)
+$txtIsoDir = Add-Text $pIso 'Download folder:' 124 $S.IsoDir 300
+$rbLocal = New-Object Windows.Forms.RadioButton; $rbLocal.Text = 'Use a local ISO:'; $rbLocal.SetBounds(0, 170, 190, 24); $rbLocal.Checked = [bool]$S.IsoPath
 $pIso.Controls.Add($rbLocal)
 $txtIso = New-Object Windows.Forms.TextBox; $txtIso.SetBounds(200, 170, 300, 24); $txtIso.Text = $S.IsoPath; $pIso.Controls.Add($txtIso)
-$btnIso = New-Object Windows.Forms.Button; $btnIso.Text = 'Parcourir'; $btnIso.SetBounds(510, 169, 80, 26); $pIso.Controls.Add($btnIso)
+$btnIso = New-Object Windows.Forms.Button; $btnIso.Text = 'Browse'; $btnIso.SetBounds(510, 169, 80, 26); $pIso.Controls.Add($btnIso)
 $isoNote = Add-Note $pIso '' 215 60
 $btnRefresh.Add_Click({
     try {
-        $form.Cursor = 'WaitCursor'; $cbVer.Items.Clear(); [void]$cbVer.Items.Add('(dernière version)')
+        $form.Cursor = 'WaitCursor'; $cbVer.Items.Clear(); [void]$cbVer.Items.Add('(latest)')
         foreach ($i in (Get-PveIsoList)) { [void]$cbVer.Items.Add($i.Version) }
-        $cbVer.SelectedIndex = 0; $isoNote.Text = "$($cbVer.Items.Count - 1) versions disponibles."
-    } catch { $isoNote.Text = "Liste indisponible : $($_.Exception.Message)" } finally { $form.Cursor = 'Default' }
+        $cbVer.SelectedIndex = 0; $isoNote.Text = "$($cbVer.Items.Count - 1) versions available."
+    } catch { $isoNote.Text = "List unavailable: $($_.Exception.Message)" } finally { $form.Cursor = 'Default' }
 })
 $btnIso.Add_Click({
-    $d = New-Object Windows.Forms.OpenFileDialog; $d.Filter = 'ISO Proxmox VE (*.iso)|*.iso'
+    $d = New-Object Windows.Forms.OpenFileDialog; $d.Filter = 'Proxmox VE ISO (*.iso)|*.iso'
     if ($d.ShowDialog() -eq 'OK') { $txtIso.Text = $d.FileName; $rbLocal.Checked = $true }
 })
 
-# ---- 4. Disque
-$pDisk = New-Page 'Disque cible' "Disque virtuel (VHDX dynamique) de la VM : il n'occupe que l'espace réellement utilisé."
-$cbFs = Add-Combo $pDisk 'Système de fichiers :' 95 @('ext4', 'xfs', 'zfs', 'btrfs') $S.Filesystem 150
-$nDisk = Add-Num $pDisk 'Taille du disque :' 130 16 4096 $S.DiskGB 'Go'
-$nSwap = Add-Num $pDisk 'Swap (ext4/xfs) :' 165 0 64 $S.SwapGB 'Go'
-$diskNoteAuto = "ext4 / xfs : LVM avec volume 'local-lvm' (thin) pour les disques des invités. Prévoir 32 Go ou plus.`nzfs / btrfs : un seul disque (RAID0), compression et instantanés ; zfs consomme plus de mémoire."
-$diskNoteNative = "Mode natif : seule la taille du disque de la VM est fixée ici. L'installeur Proxmox demandera lui-même le système de fichiers et le partitionnement. Prévoir 32 Go ou plus."
+# ---- 4. Disk
+$pDisk = New-Page 'Target disk' 'Virtual disk of the VM (dynamic VHDX): it only takes the space actually used.'
+$cbFs = Add-Combo $pDisk 'Filesystem:' 95 @('ext4', 'xfs', 'zfs', 'btrfs') $S.Filesystem 150
+$nDisk = Add-Num $pDisk 'Disk size:' 130 16 4096 $S.DiskGB 'GB'
+$nSwap = Add-Num $pDisk 'Swap (ext4/xfs):' 165 0 64 $S.SwapGB 'GB'
+$diskNoteAuto = "ext4 / xfs: LVM with a 'local-lvm' thin volume for guest disks. Plan for 32 GB or more.`nzfs / btrfs: single disk (RAID0), compression and snapshots; zfs uses more memory."
+$diskNoteNative = "Native mode: only the size of the VM disk is set here. The Proxmox installer asks for the filesystem and partitioning itself. Plan for 32 GB or more."
 $diskNote = Add-Note $pDisk $diskNoteAuto 205 60
 $diskFree = Add-Note $pDisk '' 275 30
 
-# ---- 5. Localisation
-$pLoc = New-Page 'Localisation et fuseau horaire' 'Comme dans l''installeur Proxmox.'
-$cbCountry = Add-Combo $pLoc 'Pays (code ISO) :' 95 @('fr', 'be', 'ch', 'ca', 'lu', 'de', 'at', 'gb', 'us', 'es', 'it', 'nl', 'pt', 'br', 'jp') $S.Country 150 -Editable
-$cbTz = Add-Combo $pLoc 'Fuseau horaire :' 130 (@($script:WinToIana.Values) + 'Europe/Brussels', 'Europe/Zurich', 'Europe/Luxembourg', 'America/Montreal' | Sort-Object -Unique) $S.Timezone 300 -Editable
-$cbKbd = Add-Combo $pLoc 'Disposition du clavier :' 165 $script:PveKeyboards $S.Keyboard 150
+# ---- 5. Location
+$pLoc = New-Page 'Location and time zone' 'As in the Proxmox installer.'
+$cbCountry = Add-Combo $pLoc 'Country (ISO code):' 95 @('fr', 'be', 'ch', 'ca', 'lu', 'de', 'at', 'gb', 'us', 'es', 'it', 'nl', 'pt', 'br', 'jp') $S.Country 150 -Editable
+$cbTz = Add-Combo $pLoc 'Time zone:' 130 (@($script:WinToIana.Values) + 'Europe/Brussels', 'Europe/Zurich', 'Europe/Luxembourg', 'America/Montreal' | Sort-Object -Unique) $S.Timezone 300 -Editable
+$cbKbd = Add-Combo $pLoc 'Keyboard layout:' 165 $script:PveKeyboards $S.Keyboard 150
 
-# ---- 6. Mot de passe
-$pPw = New-Page 'Administration' 'Compte root de Proxmox (connexion web : realm "Linux PAM").'
-$txtPw1 = Add-Text $pPw 'Mot de passe root :' 95 $S.RootPassword 250 -Password
-$txtPw2 = Add-Text $pPw 'Confirmation :' 130 $S.RootPassword 250 -Password
-$txtMail = Add-Text $pPw 'E-mail administrateur :' 175 $S.Email 300
-Add-Note $pPw "8 caractères minimum. Le mot de passe transite par un petit disque virtuel (fichier de réponses) supprimé a la fin de l'installation." 215 40 | Out-Null
+# ---- 6. Password
+$pPw = New-Page 'Administration' 'Proxmox root account (web login: realm "Linux PAM").'
+$txtPw1 = Add-Text $pPw 'Root password:' 95 $S.RootPassword 250 -Password
+$txtPw2 = Add-Text $pPw 'Confirm:' 130 $S.RootPassword 250 -Password
+$txtMail = Add-Text $pPw 'Administrator email:' 175 $S.Email 300
+Add-Note $pPw "At least 8 characters. The password goes through a small virtual disk (answer file) deleted at the end of the install." 215 40 | Out-Null
 
-# ---- 7. Reseau
-$pNet = New-Page 'Configuration réseau' 'Interface de gestion de Proxmox (pont vmbr0 sur la carte de la VM).'
-$txtFqdn = Add-Text $pNet 'Nom (FQDN) :' 95 $S.Fqdn 300
-$rbDhcp = New-Object Windows.Forms.RadioButton; $rbDhcp.Text = 'DHCP (recommandé avec le "Default Switch" Hyper-V)'; $rbDhcp.SetBounds(0, 135, 620, 24)
+# ---- 7. Network
+$pNet = New-Page 'Network configuration' 'Proxmox management interface (vmbr0 bridge on the VM network adapter).'
+$txtFqdn = Add-Text $pNet 'Hostname (FQDN):' 95 $S.Fqdn 300
+$rbDhcp = New-Object Windows.Forms.RadioButton; $rbDhcp.Text = 'DHCP (recommended with the Hyper-V "Default Switch")'; $rbDhcp.SetBounds(0, 135, 620, 24)
 $rbDhcp.Checked = ($S.NetMode -ne 'static'); $pNet.Controls.Add($rbDhcp)
-$rbStatic = New-Object Windows.Forms.RadioButton; $rbStatic.Text = 'Adresse statique'; $rbStatic.SetBounds(0, 160, 620, 24)
+$rbStatic = New-Object Windows.Forms.RadioButton; $rbStatic.Text = 'Static address'; $rbStatic.SetBounds(0, 160, 620, 24)
 $rbStatic.Checked = ($S.NetMode -eq 'static'); $pNet.Controls.Add($rbStatic)
-$txtCidr = Add-Text $pNet 'Adresse IP / CIDR :' 195 $S.Cidr 200
-$txtGw = Add-Text $pNet 'Passerelle :' 230 $S.Gateway 200
-$txtDns = Add-Text $pNet 'Serveur DNS :' 265 $S.Dns 200
-Add-Note $pNet "En DHCP, l'adresse peut changer quand Windows redémarre : utilisez le nom <hote>.mshome.net (DNS du Default Switch).`nUn second pont isolé en NAT (vmbr1, 10.111.0.0/24) est créé pour les invités." 305 60 | Out-Null
+$txtCidr = Add-Text $pNet 'IP address / CIDR:' 195 $S.Cidr 200
+$txtGw = Add-Text $pNet 'Gateway:' 230 $S.Gateway 200
+$txtDns = Add-Text $pNet 'DNS server:' 265 $S.Dns 200
+Add-Note $pNet "With DHCP, the address can change when Windows restarts: use the name <host>.mshome.net (Default Switch DNS).`nA second, isolated NAT bridge (vmbr1, 10.111.0.0/24) is created for guests." 305 60 | Out-Null
 $toggleNet = { foreach ($c in @($txtCidr, $txtGw, $txtDns)) { $c.Enabled = $rbStatic.Checked } }
 $rbStatic.Add_CheckedChanged($toggleNet); & $toggleNet
 
 # ---- 8. VM Hyper-V
-$pVm = New-Page 'Machine virtuelle Hyper-V' 'Génération 2, UEFI, Secure Boot (modèle Microsoft UEFI CA).'
-$txtVm = Add-Text $pVm 'Nom de la VM :' 90 $S.VMName 200
-$txtVmPath = Add-Text $pVm 'Dossier :' 125 $S.VMPath 300
-$btnVmPath = New-Object Windows.Forms.Button; $btnVmPath.Text = 'Parcourir'; $btnVmPath.SetBounds(510, 124, 80, 26); $pVm.Controls.Add($btnVmPath)
+$pVm = New-Page 'Hyper-V virtual machine' 'Generation 2, UEFI, Secure Boot (Microsoft UEFI CA template).'
+$txtVm = Add-Text $pVm 'VM name:' 90 $S.VMName 200
+$txtVmPath = Add-Text $pVm 'Folder:' 125 $S.VMPath 300
+$btnVmPath = New-Object Windows.Forms.Button; $btnVmPath.Text = 'Browse'; $btnVmPath.SetBounds(510, 124, 80, 26); $pVm.Controls.Add($btnVmPath)
 $btnVmPath.Add_Click({ $d = New-Object Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { $txtVmPath.Text = $d.SelectedPath } })
-$nMem = Add-Num $pVm 'Mémoire :' 160 2 1024 $S.MemoryGB 'Go (statique)'
-$nCpu = Add-Num $pVm 'Processeurs virtuels :' 195 1 ([Environment]::ProcessorCount) $S.Cpu ''
-$cbSwitch = Add-Combo $pVm 'Commutateur virtuel :' 230 ($(if ($pre.Switches.Count) { $pre.Switches } else { @('Default Switch') })) $S.Switch 300
+$nMem = Add-Num $pVm 'Memory:' 160 2 1024 $S.MemoryGB 'GB (static)'
+$nCpu = Add-Num $pVm 'Virtual processors:' 195 1 ([Environment]::ProcessorCount) $S.Cpu ''
+$cbSwitch = Add-Combo $pVm 'Virtual switch:' 230 ($(if ($pre.Switches.Count) { $pre.Switches } else { @('Default Switch') })) $S.Switch 300
 $cbSecure = Add-Check $pVm 'Secure Boot (Microsoft UEFI Certificate Authority)' 270 $S.SecureBoot
-$cbNested = Add-Check $pVm 'Virtualisation imbriquée (VM KVM dans Proxmox)' 295 $S.Nested
-$cbUpgrade = Add-Check $pVm 'Mettre à jour Proxmox après l''installation' 330 $S.Upgrade
-$cbNoSub = Add-Check $pVm 'Activer le dépôt pve-no-subscription (sans abonnement)' 355 $S.NoSubscription
+$cbNested = Add-Check $pVm 'Nested virtualization (KVM VMs inside Proxmox)' 295 $S.Nested
+$cbUpgrade = Add-Check $pVm 'Upgrade Proxmox after the install' 330 $S.Upgrade
+$cbNoSub = Add-Check $pVm 'Enable the pve-no-subscription repository (no subscription)' 355 $S.NoSubscription
 $vmFree = Add-Note $pVm '' 390 40
 
-# ---- 9. Resume
-$pSum = New-Page 'Résumé' 'Vérifiez les paramètres avant de lancer l''installation.'
+# ---- 9. Summary
+$pSum = New-Page 'Summary' 'Check the settings before starting the install.'
 $sumBox = New-Object Windows.Forms.TextBox; $sumBox.Multiline = $true; $sumBox.ReadOnly = $true; $sumBox.ScrollBars = 'Vertical'
 $sumBox.Font = New-Object Drawing.Font('Consolas', 9.5); $sumBox.SetBounds(0, 90, 640, 340); $pSum.Controls.Add($sumBox)
 
@@ -332,18 +334,18 @@ $status = New-Object Windows.Forms.Label; $status.SetBounds(0, 45, 640, 22); $st
 $bar = New-Object Windows.Forms.ProgressBar; $bar.SetBounds(0, 72, 640, 22); $pRun.Controls.Add($bar)
 $logBox = New-Object Windows.Forms.TextBox; $logBox.Multiline = $true; $logBox.ReadOnly = $true; $logBox.ScrollBars = 'Vertical'
 $logBox.Font = New-Object Drawing.Font('Consolas', 8.5); $logBox.SetBounds(0, 105, 640, 335); $pRun.Controls.Add($logBox)
-$btnOpen = New-Object Windows.Forms.Button; $btnOpen.Text = 'Ouvrir l''interface web'; $btnOpen.SetBounds(0, 450, 180, 30); $btnOpen.Visible = $false
-$btnConsole = New-Object Windows.Forms.Button; $btnConsole.Text = 'Console de la VM'; $btnConsole.SetBounds(190, 450, 150, 30)
+$btnOpen = New-Object Windows.Forms.Button; $btnOpen.Text = 'Open the web UI'; $btnOpen.SetBounds(0, 450, 180, 30); $btnOpen.Visible = $false
+$btnConsole = New-Object Windows.Forms.Button; $btnConsole.Text = 'VM console'; $btnConsole.SetBounds(190, 450, 150, 30)
 $pRun.Controls.AddRange(@($btnOpen, $btnConsole))
 $btnConsole.Add_Click({ Start-Process vmconnect.exe -ArgumentList 'localhost', $S.VMName })
 
 # ------------------------------------------------------------------ navigation
 $allPages = @(
-    @{ P = $pWelcome; N = 'Bienvenue'; M = 'both' }, @{ P = $pEula; N = 'Licence'; M = 'auto' },
-    @{ P = $pIso; N = 'Image ISO'; M = 'both' }, @{ P = $pDisk; N = 'Disque cible'; M = 'both' },
-    @{ P = $pLoc; N = 'Localisation'; M = 'auto' }, @{ P = $pPw; N = 'Administration'; M = 'auto' },
-    @{ P = $pNet; N = 'Réseau'; M = 'auto' }, @{ P = $pVm; N = 'Machine virtuelle'; M = 'both' },
-    @{ P = $pSum; N = 'Résumé'; M = 'both' }, @{ P = $pRun; N = 'Installation'; M = 'both' })
+    @{ P = $pWelcome; N = 'Welcome'; M = 'both' }, @{ P = $pEula; N = 'License'; M = 'auto' },
+    @{ P = $pIso; N = 'ISO image'; M = 'both' }, @{ P = $pDisk; N = 'Target disk'; M = 'both' },
+    @{ P = $pLoc; N = 'Location'; M = 'auto' }, @{ P = $pPw; N = 'Administration'; M = 'auto' },
+    @{ P = $pNet; N = 'Network'; M = 'auto' }, @{ P = $pVm; N = 'Virtual machine'; M = 'both' },
+    @{ P = $pSum; N = 'Summary'; M = 'both' }, @{ P = $pRun; N = 'Installation'; M = 'both' })
 $stepLabels = @()
 for ($i = 0; $i -lt $allPages.Count; $i++) {
     $l = New-Object Windows.Forms.Label; $l.Text = $allPages[$i].N; $l.ForeColor = [Drawing.Color]::Silver
@@ -372,14 +374,14 @@ function Test-Page([int]$idx) {
     Save-Settings
     $p = $allPages[$idx].P
     $msg = $null
-    if ($p -eq $pWelcome -and -not $pre.Ready -and -not $Render) { $msg = 'Prérequis non remplis : voir la liste ci-dessus.' }
-    elseif ($p -eq $pEula -and -not $S.EulaAccepted) { $msg = 'Vous devez accepter le contrat de licence.' }
-    elseif ($p -eq $pIso -and $S.IsoPath -and -not (Test-Path $S.IsoPath)) { $msg = 'Fichier ISO introuvable.' }
+    if ($p -eq $pWelcome -and -not $pre.Ready -and -not $Render) { $msg = 'Requirements not met: see the list above.' }
+    elseif ($p -eq $pEula -and -not $S.EulaAccepted) { $msg = 'You must accept the license agreement.' }
+    elseif ($p -eq $pIso -and $S.IsoPath -and -not (Test-Path $S.IsoPath)) { $msg = 'ISO file not found.' }
     elseif ($p -eq $pPw) {
-        if ($txtPw1.Text -ne $txtPw2.Text) { $msg = 'Les mots de passe ne correspondent pas.' }
-        elseif ($txtPw1.Text.Length -lt 8) { $msg = 'Mot de passe : 8 caractères minimum.' }
+        if ($txtPw1.Text -ne $txtPw2.Text) { $msg = 'The passwords do not match.' }
+        elseif ($txtPw1.Text.Length -lt 8) { $msg = 'Password: at least 8 characters.' }
     } elseif ($p -eq $pDisk -and $S.DiskGB -lt 32 -and ($S.Mode -eq 'native' -or $S.Filesystem -in 'ext4', 'xfs')) {
-        $q = "Avec $($S.DiskGB) Go, il ne restera pas de place pour le stockage 'local-lvm' des invités (32 Go ou plus conseillés).`n`nContinuer quand même ?"
+        $q = "With $($S.DiskGB) GB, there will be no room left for the 'local-lvm' guest storage (32 GB or more recommended).`n`nContinue anyway?"
         if ([Windows.Forms.MessageBox]::Show($q, 'Proxmox VE', 'YesNo', 'Warning') -ne 'Yes') { return $false }
     } elseif ($p -eq $pSum) {
         $e = Test-PveSettings $S; if ($e.Count) { $msg = $e -join "`n" }
@@ -390,21 +392,21 @@ function Test-Page([int]$idx) {
 
 function Update-Summary {
     $free = Get-PveFreeGB $S.VMPath
-    $lines = @("Mode              : $(if ($S.Mode -eq 'native') {'natif (installeur officiel dans la console)'} else {'automatique'})",
-        "ISO               : $(if ($S.IsoPath) {$S.IsoPath} elseif ($S.IsoVersion) {"proxmox-ve_$($S.IsoVersion).iso (téléchargement)"} else {'dernière version (téléchargement)'})")
+    $lines = @("Mode              : $(if ($S.Mode -eq 'native') {'native (official installer in the console, Hyper-V configuration afterwards)'} else {'automatic'})",
+        "ISO               : $(if ($S.IsoPath) {$S.IsoPath} elseif ($S.IsoVersion) {"proxmox-ve_$($S.IsoVersion).iso (download)"} else {'latest version (download)'})")
     if ($S.Mode -eq 'auto') {
-        $lines += @("Système de fichiers: $($S.Filesystem), disque $($S.DiskGB) Go$(if ($S.Filesystem -in 'ext4','xfs') {", swap $($S.SwapGB) Go"})",
-            "Pays / fuseau     : $($S.Country) / $($S.Timezone)", "Clavier           : $($S.Keyboard)",
-            "E-mail            : $($S.Email)", "Nom               : $($S.Fqdn)",
-            "Réseau            : $(if ($S.NetMode -eq 'static') {"$($S.Cidr) gw $($S.Gateway) dns $($S.Dns)"} else {'DHCP'})",
-            "Après installation: $(if ($S.Upgrade) {'mise à jour, '})$(if ($S.NoSubscription) {'dépôt no-subscription, '})intégration Hyper-V")
+        $lines += @("Filesystem        : $($S.Filesystem), disk $($S.DiskGB) GB$(if ($S.Filesystem -in 'ext4','xfs') {", swap $($S.SwapGB) GB"})",
+            "Country / zone    : $($S.Country) / $($S.Timezone)", "Keyboard          : $($S.Keyboard)",
+            "Email             : $($S.Email)", "Hostname          : $($S.Fqdn)",
+            "Network           : $(if ($S.NetMode -eq 'static') {"$($S.Cidr) gw $($S.Gateway) dns $($S.Dns)"} else {'DHCP'})",
+            "After the install : $(if ($S.Upgrade) {'upgrade, '})$(if ($S.NoSubscription) {'no-subscription repository, '})Hyper-V integration")
     } else {
-        $lines += "Disque            : $($S.DiskGB) Go (partitionnement choisi dans l'installeur Proxmox)"
+        $lines += "Disk              : $($S.DiskGB) GB (partitioning chosen in the Proxmox installer)"
     }
-    $lines += @('', "VM Hyper-V        : $($S.VMName) - $($S.Cpu) vCPU, $($S.MemoryGB) Go, $($S.DiskGB) Go",
-        "Dossier           : $(Join-Path $S.VMPath $S.VMName) ($free Go libres)",
-        "Commutateur       : $($S.Switch)",
-        "Options           : Secure Boot $(if ($S.SecureBoot) {'oui'} else {'non'}), imbrication $(if ($S.Nested) {'oui'} else {'non'})")
+    $lines += @('', "Hyper-V VM        : $($S.VMName) - $($S.Cpu) vCPU, $($S.MemoryGB) GB, $($S.DiskGB) GB",
+        "Folder            : $(Join-Path $S.VMPath $S.VMName) ($free GB free)",
+        "Switch            : $($S.Switch)",
+        "Options           : Secure Boot $(if ($S.SecureBoot) {'yes'} else {'no'}), nested virtualization $(if ($S.Nested) {'yes'} else {'no'})")
     $sumBox.Text = $lines -join "`r`n"
 }
 
@@ -419,15 +421,15 @@ function Show-Page([int]$idx) {
     }
     $y = 100; foreach ($i in $vis) { $stepLabels[$i].Top = $y; $y += 30 }
     $btnBack.Enabled = $idx -gt 0 -and $allPages[$idx].P -ne $pRun
-    $btnNext.Text = if ($allPages[$idx].P -eq $pSum) { 'Installer' } else { 'Suivant >' }
+    $btnNext.Text = if ($allPages[$idx].P -eq $pSum) { 'Install' } else { 'Next >' }
     $btnNext.Visible = $allPages[$idx].P -ne $pRun
     if ($allPages[$idx].P -eq $pSum) { Save-Settings; Update-Summary }
     $native = $rbNative.Checked
     foreach ($c in @($cbFs, $nSwap)) { $c.Enabled = -not $native }
     $diskNote.Text = if ($native) { $diskNoteNative } else { $diskNoteAuto }
     foreach ($c in @($cbUpgrade, $cbNoSub)) { $c.Visible = -not $native }
-    if ($allPages[$idx].P -eq $pDisk) { $diskFree.Text = "Espace libre sur le disque de la VM ($($S.VMPath)) : $(Get-PveFreeGB $S.VMPath) Go." }
-    if ($allPages[$idx].P -eq $pVm) { $vmFree.Text = "Espace libre : $(Get-PveFreeGB $txtVmPath.Text) Go. Prévoir au moins 10 Go plus l'ISO (~1,7 Go)." }
+    if ($allPages[$idx].P -eq $pDisk) { $diskFree.Text = "Free space on the VM drive ($($S.VMPath)): $(Get-PveFreeGB $S.VMPath) GB." }
+    if ($allPages[$idx].P -eq $pVm) { $vmFree.Text = "Free space: $(Get-PveFreeGB $txtVmPath.Text) GB. Plan for at least 10 GB plus the ISO (~1.7 GB)." }
 }
 
 $btnNext.Add_Click({
@@ -445,7 +447,7 @@ $queue = New-Object Collections.Concurrent.ConcurrentQueue[string]
 $script:ps = $null
 
 function Start-Install {
-    $btnCancel.Text = 'Arrêter'
+    $btnCancel.Text = 'Stop'
     Show-Page ([array]::IndexOf(@($allPages | ForEach-Object { $_.P }), $pRun))
     $rs = [RunspaceFactory]::CreateRunspace(); $rs.ApartmentState = 'STA'; $rs.Open()
     $script:ps = [PowerShell]::Create(); $script:ps.Runspace = $rs
@@ -483,20 +485,20 @@ $timer.Add_Tick({
     $bar.Value = [math]::Min(100, [math]::Max(0, [int]$state.Percent))
     $status.Text = $state.Status
     if ($state.Done) {
-        $timer.Stop(); $btnCancel.Text = 'Fermer'
+        $timer.Stop(); $btnCancel.Text = 'Close'
         if ($state.Error) {
-            $status.ForeColor = [Drawing.Color]::Firebrick; $status.Text = "Échec : $($state.Error)"
-            $logBox.AppendText("`r`nJournal complet : $($script:PveLogFile)`r`n")
+            $status.ForeColor = [Drawing.Color]::Firebrick; $status.Text = "Failed: $($state.Error)"
+            $logBox.AppendText("`r`nFull log: $($script:PveLogFile)`r`n")
         } else {
             $status.ForeColor = [Drawing.Color]::ForestGreen
-            if ($state.Url) { $status.Text = "Proxmox VE est prêt : $($state.Url)"; $btnOpen.Visible = $true }
+            if ($state.Url) { $status.Text = "Proxmox VE is ready: $($state.Url)"; $btnOpen.Visible = $true }
         }
     }
 })
 $btnOpen.Add_Click({ if ($state.Url) { Start-Process $state.Url } })
 $btnCancel.Add_Click({
     if ($script:ps -and -not $state.Done) {
-        if ([Windows.Forms.MessageBox]::Show('Arrêter l''installation ? La VM restera dans son etat actuel.', 'Proxmox VE', 'YesNo', 'Question') -eq 'Yes') { $state.Cancel = $true }
+        if ([Windows.Forms.MessageBox]::Show('Stop the installation? The VM stays in its current state.', 'Proxmox VE', 'YesNo', 'Question') -eq 'Yes') { $state.Cancel = $true }
         return
     }
     $form.Close()
@@ -510,8 +512,8 @@ if ($Render) {
         if ($allPages[$i].P -eq $pSum) { $txtPw1.Text = 'xxxxxxxx'; $txtPw2.Text = 'xxxxxxxx' }
         Show-Page $i; [Windows.Forms.Application]::DoEvents()
         if ($allPages[$i].P -eq $pRun) {
-            $status.Text = 'Installation automatique de Proxmox VE (10 à 20 min)'; $bar.Value = 35
-            $logBox.Text = "12:00:01 [INFO] == ISO Proxmox VE officielle`r`n12:00:02 [INFO] ISO déjà presente, vérification`r`n12:01:10 [INFO] == Création de la VM Hyper-V`r`n12:01:40 [INFO] Menu : Advanced Options > Install Proxmox VE (Automated)`r`n12:03:12 [INFO] Installation en cours (le disque se remplit)."
+            $status.Text = 'Unattended Proxmox VE installation (10 to 20 min)'; $bar.Value = 35
+            $logBox.Text = "12:00:01 [INFO] == Official Proxmox VE ISO`r`n12:00:02 [INFO] ISO already present, verifying`r`n12:01:10 [INFO] == Creating the Hyper-V VM`r`n12:01:40 [INFO] Menu: Advanced Options > Install Proxmox VE (Automated)`r`n12:03:12 [INFO] Installing (the disk is filling up)."
         }
         $bmp = New-Object Drawing.Bitmap($form.Width, $form.Height)
         $form.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $form.Width, $form.Height)))

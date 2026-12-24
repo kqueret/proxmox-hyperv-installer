@@ -1,12 +1,12 @@
-// Proxmox VE pour Hyper-V - installeur autonome (un seul .exe).
+// Proxmox VE for Hyper-V - self-contained installer (a single .exe).
 //
-// Les scripts (src/) sont embarques comme ressources "app/<chemin>". Au lancement :
-//   1. extraction dans %LOCALAPPDATA%\ProxmoxHV\app\<version>-<empreinte> (une seule fois,
-//      dossier stable plutot que %TEMP%, fichiers en clair) ;
-//   2. lancement de ProxmoxInstaller.ps1 avec powershell.exe :
-//      - sans argument : assistant graphique, aucune fenetre console ;
-//      - avec arguments (-Remove, -DryRun, -Unattended...) : console visible.
-// L'elevation est demandee par le manifeste (requireAdministrator).
+// The scripts (src/) are embedded as "app/<path>" resources. At launch:
+//   1. extracted to %LOCALAPPDATA%\ProxmoxHV\app\<version>-<fingerprint> (once; a stable
+//      folder rather than %TEMP%, plain-text files);
+//   2. ProxmoxInstaller.ps1 is run with powershell.exe:
+//      - no argument: wizard, no console window;
+//      - with arguments (-Configure, -Remove, -DryRun, -Unattended...): visible console.
+// Elevation is requested by the manifest (requireAdministrator).
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -15,9 +15,9 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("Proxmox VE pour Hyper-V - Installation")]
+[assembly: AssemblyTitle("Proxmox VE for Hyper-V - Setup")]
 [assembly: AssemblyProduct("ProxmoxHV Installer")]
-[assembly: AssemblyDescription("Installe Proxmox VE dans une VM Hyper-V a partir de l'ISO officielle")]
+[assembly: AssemblyDescription("Installs Proxmox VE in a Hyper-V VM from the official ISO")]
 [assembly: AssemblyVersion(LauncherInfo.Version + ".0")]
 [assembly: AssemblyFileVersion(LauncherInfo.Version + ".0")]
 [assembly: AssemblyInformationalVersion(LauncherInfo.Version)]
@@ -31,7 +31,7 @@ static class Launcher {
     static int Main(string[] args) {
         string dir;
         try { dir = Extract(); }
-        catch (Exception e) { return Fail("Extraction des fichiers impossible :\n" + e.Message); }
+        catch (Exception e) { return Fail("Could not extract the files:\n" + e.Message); }
 
         string script = Path.Combine(dir, "ProxmoxInstaller.ps1");
         string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
@@ -42,13 +42,13 @@ static class Launcher {
         var psi = new ProcessStartInfo(ps, cmd) { UseShellExecute = false, CreateNoWindow = gui, WorkingDirectory = dir };
         try {
             using (var p = Process.Start(psi)) { p.WaitForExit(); return p.ExitCode; }
-        } catch (Exception e) { return Fail("Impossible de lancer PowerShell :\n" + e.Message); }
+        } catch (Exception e) { return Fail("Could not start PowerShell:\n" + e.Message); }
     }
 
     static string Extract() {
         var asm = Assembly.GetExecutingAssembly();
         var names = asm.GetManifestResourceNames().Where(n => n.StartsWith(Prefix)).OrderBy(n => n, StringComparer.Ordinal).ToArray();
-        if (names.Length == 0) throw new InvalidOperationException("aucun fichier embarque");
+        if (names.Length == 0) throw new InvalidOperationException("no embedded files");
 
         // Fingerprint of the embedded content: a rebuilt exe never reuses stale files.
         string hash;

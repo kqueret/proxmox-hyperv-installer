@@ -42,7 +42,7 @@ function Set-PveProgress([int]$Percent, [string]$Status) {
     Write-PveLog "== $Status"
 }
 
-function Test-PveCancel { if ($script:PveState -and $script:PveState.Cancel) { throw 'Installation annulée.' } }
+function Test-PveCancel { if ($script:PveState -and $script:PveState.Cancel) { throw 'Installation cancelled.' } }
 
 function Get-PveDefaults {
     $tz = 'Europe/Paris'
@@ -89,8 +89,10 @@ function Get-PveDefaults {
 function Test-PvePrereqs {
     $r = [ordered]@{}
     $ed = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion')
+    # ProductName is not localized (unlike Win32_OperatingSystem.Caption) but still says
+    # "Windows 10" on Windows 11.
     $cap = $ed.ProductName
-    try { $cap = (Get-CimInstance Win32_OperatingSystem).Caption -replace '^Microsoft ', '' } catch {}
+    if ([int]$ed.CurrentBuild -ge 22000) { $cap = $cap -replace '^Windows 10', 'Windows 11' }
     $r.Edition = "$cap ($($ed.EditionID), build $($ed.CurrentBuild))"
     $r.EditionOk = -not ($ed.EditionID -match 'Core|Home')
     $r.HyperV = [bool](Get-Module -ListAvailable -Name Hyper-V)
@@ -135,23 +137,23 @@ function Get-PveIsoList {
 function Get-PveIso {
     param([hashtable]$S)
     if ($S.IsoPath) {
-        if (-not (Test-Path $S.IsoPath)) { throw "ISO introuvable : $($S.IsoPath)" }
-        Write-PveLog "ISO locale : $($S.IsoPath)"
+        if (-not (Test-Path $S.IsoPath)) { throw "ISO not found: $($S.IsoPath)" }
+        Write-PveLog "Local ISO: $($S.IsoPath)"
         return $S.IsoPath
     }
     $all = Get-PveIsoList
     $iso = if ($S.IsoVersion) { $all | Where-Object Version -eq $S.IsoVersion | Select-Object -First 1 } else { $all[0] }
-    if (-not $iso) { throw "Version ISO inconnue : $($S.IsoVersion)" }
+    if (-not $iso) { throw "Unknown ISO version: $($S.IsoVersion)" }
     New-Item -ItemType Directory -Force -Path $S.IsoDir | Out-Null
     $dest = Join-Path $S.IsoDir $iso.Name
     if (Test-Path $dest) {
-        Write-PveLog "ISO déjà présente, vérification : $dest"
+        Write-PveLog "ISO already present, verifying: $dest"
         if ((Get-FileHash -Algorithm SHA256 $dest).Hash.ToLower() -eq $iso.Sha256) { return $dest }
-        Write-PveLog 'Somme de contrôle incorrecte, nouveau téléchargement.' 'WARN'
+        Write-PveLog 'Checksum mismatch, downloading again.' 'WARN'
         Remove-Item -Force $dest
     }
     $url = $script:PveIsoBase + $iso.Name
-    Write-PveLog "Téléchargement de $url"
+    Write-PveLog "Downloading $url"
     $part = "$dest.part"
     Initialize-PveTls
     $req = [Net.HttpWebRequest]::Create($url)
@@ -167,15 +169,15 @@ function Get-PveIso {
                 $last = Get-Date; Test-PveCancel
                 $pct = if ($total -gt 0) { [int](100 * $done / $total) } else { 0 }
                 if ($script:PveState) { $script:PveState.SubPercent = $pct }
-                if ($script:PveState) { $script:PveState.Status = ('Téléchargement ISO : {0} / {1} Mo' -f [int]($done / 1MB), [int]($total / 1MB)) }
+                if ($script:PveState) { $script:PveState.Status = ('Downloading the ISO: {0} / {1} MB' -f [int]($done / 1MB), [int]($total / 1MB)) }
             }
         }
     } finally { $out.Close(); $in.Close(); $resp.Close() }
-    Write-PveLog 'Vérification SHA256...'
+    Write-PveLog 'Verifying SHA256...'
     $h = (Get-FileHash -Algorithm SHA256 $part).Hash.ToLower()
-    if ($h -ne $iso.Sha256) { Remove-Item -Force $part; throw "SHA256 incorrect pour $($iso.Name) ($h)" }
+    if ($h -ne $iso.Sha256) { Remove-Item -Force $part; throw "SHA256 mismatch for $($iso.Name) ($h)" }
     Move-Item -Force $part $dest
-    Write-PveLog "ISO vérifiée : $dest"
+    Write-PveLog "ISO verified: $dest"
     return $dest
 }
 
@@ -227,24 +229,24 @@ function Test-PveSettings {
     param([hashtable]$S)
     $e = New-Object Collections.Generic.List[string]
     if ($S.Mode -eq 'auto') {
-        if (-not $S.EulaAccepted) { $e.Add('Le contrat de licence doit être accepte.') }
-        if ($S.RootPassword.Length -lt 8) { $e.Add('Mot de passe root : 8 caractères minimum.') }
-        if ($S.Email -notmatch '^[^@\s]+@[^@\s]+$') { $e.Add('Adresse e-mail invalide.') }
+        if (-not $S.EulaAccepted) { $e.Add('The license agreement must be accepted.') }
+        if ($S.RootPassword.Length -lt 8) { $e.Add('Root password: at least 8 characters.') }
+        if ($S.Email -notmatch '^[^@\s]+@[^@\s]+$') { $e.Add('Invalid email address.') }
         if ($S.Fqdn -notmatch '^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$') {
-            $e.Add('Nom FQDN invalide (ex. proxmox.mshome.net).')
+            $e.Add('Invalid FQDN (e.g. proxmox.mshome.net).')
         }
-        if ($script:PveKeyboards -notcontains $S.Keyboard) { $e.Add("Clavier inconnu : $($S.Keyboard)") }
-        if ($S.Country -notmatch '^[a-z]{2}$') { $e.Add('Pays : code à deux lettres (ex. fr).') }
-        if ($S.Timezone -notmatch '^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$') { $e.Add('Fuseau horaire invalide (ex. Europe/Paris).') }
+        if ($script:PveKeyboards -notcontains $S.Keyboard) { $e.Add("Unknown keyboard layout: $($S.Keyboard)") }
+        if ($S.Country -notmatch '^[a-z]{2}$') { $e.Add('Country: two-letter code (e.g. us).') }
+        if ($S.Timezone -notmatch '^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$') { $e.Add('Invalid time zone (e.g. Europe/Paris).') }
         if ($S.NetMode -eq 'static') {
-            if ($S.Cidr -notmatch '^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$') { $e.Add('Adresse IP/CIDR invalide (ex. 192.168.1.50/24).') }
-            if ($S.Gateway -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { $e.Add('Passerelle invalide.') }
-            if ($S.Dns -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { $e.Add('Serveur DNS invalide.') }
+            if ($S.Cidr -notmatch '^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$') { $e.Add('Invalid IP/CIDR (e.g. 192.168.1.50/24).') }
+            if ($S.Gateway -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { $e.Add('Invalid gateway.') }
+            if ($S.Dns -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { $e.Add('Invalid DNS server.') }
         }
     }
-    if ($S.DiskGB -lt 16) { $e.Add('Disque : 16 Go minimum.') }
-    if ($S.MemoryGB -lt 2) { $e.Add('Mémoire : 2 Go minimum.') }
-    if ($S.VMName -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$') { $e.Add('Nom de VM invalide.') }
+    if ($S.DiskGB -lt 16) { $e.Add('Disk: at least 16 GB.') }
+    if ($S.MemoryGB -lt 2) { $e.Add('Memory: at least 2 GB.') }
+    if ($S.VMName -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$') { $e.Add('Invalid VM name.') }
     return , $e
 }
 
@@ -252,7 +254,7 @@ function Test-PveSettings {
 
 function Get-PveVmCim([string]$name) {
     $vm = Get-CimInstance -Namespace root\virtualization\v2 -ClassName Msvm_ComputerSystem -Filter "ElementName='$name'"
-    if (-not $vm) { throw "VM introuvable : $name" }
+    if (-not $vm) { throw "VM not found: $name" }
     return $vm
 }
 
@@ -292,7 +294,7 @@ function ConvertTo-PveScancodes([string]$Text) {
     foreach ($ch in $Text.ToCharArray()) {
         $c = [string]$ch
         $e = $script:PveScan[$c]
-        if (-not $e) { throw "Caractère non pris en charge pour la saisie clavier : '$c'" }
+        if (-not $e) { throw "Character not supported by the keyboard input: '$c'" }
         if ($e[1]) { $out.Add(0x2A) }
         $out.Add([byte]$e[0]); $out.Add([byte]($e[0] -bor 0x80))
         if ($e[1]) { $out.Add(0xAA) }
@@ -318,17 +320,17 @@ function Remove-PveVM {
     $files = @()
     if ($vm) {
         $files = @(Get-VMHardDiskDrive -VM $vm | ForEach-Object Path)
-        if ($vm.State -ne 'Off') { Write-PveLog "Arrêt forcé de la VM '$VMName'"; Stop-VM -VM $vm -TurnOff -Force }
+        if ($vm.State -ne 'Off') { Write-PveLog "Turning off VM '$VMName'"; Stop-VM -VM $vm -TurnOff -Force }
         for ($i = 0; $i -lt 60 -and (Get-VM -Name $VMName).State -ne 'Off'; $i++) { Start-Sleep -Seconds 1 }
         Get-VMDvdDrive -VM $vm | Remove-VMDvdDrive -ErrorAction SilentlyContinue
         Remove-VM -VM $vm -Force
-        Write-PveLog "VM '$VMName' supprimée de Hyper-V"
+        Write-PveLog "VM '$VMName' removed from Hyper-V"
         # Only the per-VM folder created by New-PveVM (<VMPath>\<VMName>, holding the VHDX):
         # never the shared Hyper-V folder.
         foreach ($d in @($files | Where-Object { $_ } | ForEach-Object { Split-Path $_ -Parent } | Select-Object -Unique)) {
             if ((Split-Path $d -Leaf) -eq $VMName) { $files += $d }
         }
-    } else { Write-PveLog "Aucune VM nommée '$VMName' dans Hyper-V" 'WARN' }
+    } else { Write-PveLog "No VM named '$VMName' in Hyper-V" 'WARN' }
     $files += Join-Path $env:LOCALAPPDATA "ProxmoxHV\$VMName"
     foreach ($f in $files | Where-Object { $_ } | Select-Object -Unique) {
         if (-not (Test-Path $f)) { continue }
@@ -337,7 +339,7 @@ function Remove-PveVM {
             try { Remove-Item -LiteralPath $f -Recurse -Force -ErrorAction Stop; $ok = $true }
             catch { Start-Sleep -Seconds 1 }
         }
-        if ($ok) { Write-PveLog "Supprimé : $f" } else { Write-PveLog "Impossible de supprimer (fichier verrouillé ?) : $f" 'WARN' }
+        if ($ok) { Write-PveLog "Deleted: $f" } else { Write-PveLog "Could not delete (file locked?): $f" 'WARN' }
     }
 }
 
@@ -345,14 +347,14 @@ function New-PveVM {
     param([hashtable]$S, [string]$IsoPath, [string]$AnswerVhd)
     $dir = Join-Path $S.VMPath $S.VMName
     $vhdx = Join-Path $dir "$($S.VMName).vhdx"
-    if (Get-VM -Name $S.VMName -ErrorAction SilentlyContinue) { throw "Une VM nommée '$($S.VMName)' existe déjà. Pour la supprimer : Install-Proxmox.cmd -Remove $($S.VMName)" }
-    if (Test-Path $vhdx) { throw "Le disque existe déjà : $vhdx" }
+    if (Get-VM -Name $S.VMName -ErrorAction SilentlyContinue) { throw "A VM named '$($S.VMName)' already exists. To delete it: Install-Proxmox.exe -Remove $($S.VMName)" }
+    if (Test-Path $vhdx) { throw "The disk already exists: $vhdx" }
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
-    Write-PveLog "Disque système : $vhdx ($($S.DiskGB) Go, dynamique)"
+    Write-PveLog "System disk: $vhdx ($($S.DiskGB) GB, dynamic)"
     New-VHD -Path $vhdx -SizeBytes ([int64]$S.DiskGB * 1GB) -Dynamic | Out-Null
 
-    Write-PveLog "VM Génération 2 '$($S.VMName)' : $($S.Cpu) vCPU, $($S.MemoryGB) Go, commutateur '$($S.Switch)'"
+    Write-PveLog "Generation 2 VM '$($S.VMName)': $($S.Cpu) vCPU, $($S.MemoryGB) GB, switch '$($S.Switch)'"
     New-VM -Name $S.VMName -Generation 2 -MemoryStartupBytes ([int64]$S.MemoryGB * 1GB) -Path $S.VMPath `
         -VHDPath $vhdx -SwitchName $S.Switch | Out-Null
     Set-VMMemory -VMName $S.VMName -DynamicMemoryEnabled $false
@@ -395,9 +397,9 @@ function Invoke-PveAutoInstall {
     param([hashtable]$S, [string]$Vhdx)
     $vm = $S.VMName
     Start-VM -Name $vm
-    Write-PveLog 'VM démarrée, attente du menu de demarrage de l''ISO...'
+    Write-PveLog 'VM started, waiting for the ISO boot menu...'
     Start-Sleep -Seconds 25
-    Write-PveLog 'Menu : Advanced Options > Install Proxmox VE (Automated)'
+    Write-PveLog 'Menu: Advanced Options > Install Proxmox VE (Automated)'
     Send-PveKey $vm @(0x23, 0x0D)          # End, Enter  -> Advanced Options
     Start-Sleep -Seconds 2
     Send-PveKey $vm @(0x23, 0x26, 0x26, 0x26, 0x0D)   # End, Up x3, Enter -> Automated
@@ -406,21 +408,21 @@ function Invoke-PveAutoInstall {
     $size0 = (Get-Item $Vhdx).Length
     for ($attempt = 1; $attempt -le 4; $attempt++) {
         $wait = if ($attempt -eq 1) { 90 } else { 60 }
-        Write-PveLog "Attente du shell de l'installeur ($wait s)..."
+        Write-PveLog "Waiting for the installer shell ($wait s)..."
         for ($i = 0; $i -lt $wait; $i += 5) { Test-PveCancel; Start-Sleep -Seconds 5 }
-        Write-PveLog "Saisie (tentative $attempt) : $cmd ; exit"
+        Write-PveLog "Typing (attempt $attempt): $cmd ; exit"
         Send-PveText $vm $cmd; Send-PveKey $vm @(0x0D)
         Start-Sleep -Seconds 2
         Send-PveText $vm 'exit'; Send-PveKey $vm @(0x0D)
         # The installation writes the target disk: the VHDX grows.
         for ($i = 0; $i -lt 120; $i += 5) {
             Test-PveCancel; Start-Sleep -Seconds 5
-            if ((Get-Item $Vhdx).Length -gt $size0 + 256MB) { Write-PveLog 'Installation en cours (le disque se remplit).'; return }
-            if ((Get-VM -Name $vm).State -eq 'Off') { throw 'La VM s''est arrêtée avant le début de l''installation.' }
+            if ((Get-Item $Vhdx).Length -gt $size0 + 256MB) { Write-PveLog 'Installing (the disk is filling up).'; return }
+            if ((Get-VM -Name $vm).State -eq 'Off') { throw 'The VM stopped before the installation started.' }
         }
-        Write-PveLog 'Pas d''activité disque : nouvelle saisie.' 'WARN'
+        Write-PveLog 'No disk activity: typing again.' 'WARN'
     }
-    throw 'L''installation automatique n''a pas démarre. Ouvrez la console de la VM pour voir l''erreur.'
+    throw 'The unattended installation did not start. Open the VM console to see the error.'
 }
 
 function Get-PveVMAddress {
@@ -573,18 +575,18 @@ function Request-PvePassword([string]$Message) {
 function Invoke-PvePostInstall {
     param([hashtable]$S, [string]$Key, [string]$Ip, [string]$GuestDir, [int]$Port = 22)
     $scp = "$env:WINDIR\System32\OpenSSH\scp.exe"
-    Write-PveLog "Copie des scripts de post-installation vers $Ip"
-    if ((Invoke-PveSsh $Key $Ip 'rm -rf /root/pvehv && mkdir -p /root/pvehv' $Port) -ne 0) { throw 'SSH : connexion impossible.' }
+    Write-PveLog "Copying the post-install scripts to $Ip"
+    if ((Invoke-PveSsh $Key $Ip 'rm -rf /root/pvehv && mkdir -p /root/pvehv' $Port) -ne 0) { throw 'SSH: connection failed.' }
     $a = @('-i', $Key, '-P', "$Port", '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'BatchMode=yes',
            '-o', 'LogLevel=ERROR', '-r', $GuestDir, "root@${Ip}:/root/pvehv/")
     $rc = Invoke-PveNative $scp $a
-    if ($rc -ne 0) { throw 'SCP : copie impossible.' }
+    if ($rc -ne 0) { throw 'SCP: copy failed.' }
     $leaf = Split-Path $GuestDir -Leaf
     $net = if ($S.NetMode -eq 'dhcp') { 'dhcp' } else { 'keep' }
     $opts = "--network $net --upgrade $(if ($S.Upgrade) {'yes'} else {'no'}) --no-subscription $(if ($S.NoSubscription) {'yes'} else {'no'})"
-    Write-PveLog "Post-installation : postinstall.sh $opts"
+    Write-PveLog "Post-install: postinstall.sh $opts"
     $rc = Invoke-PveSsh $Key $Ip "sed -i 's/\r$//' /root/pvehv/$leaf/* && bash /root/pvehv/$leaf/postinstall.sh $opts" $Port
-    if ($rc -ne 0) { throw "La post-installation a échoué (code $rc), voir le journal." }
+    if ($rc -ne 0) { throw "The post-install failed (code $rc), see the log." }
 }
 
 # ---------------------------------------------------------------- main flows
@@ -594,35 +596,35 @@ function Install-PveAuto {
     $work = Join-Path $env:LOCALAPPDATA "ProxmoxHV\$($S.VMName)"
     New-Item -ItemType Directory -Force -Path $work | Out-Null
 
-    Set-PveProgress 5 'ISO Proxmox VE officielle'
+    Set-PveProgress 5 'Official Proxmox VE ISO'
     $iso = Get-PveIso $S
     Test-PveCancel
 
-    Set-PveProgress 15 'Fichier de réponses et disque PROXMOX-AIS'
+    Set-PveProgress 15 'Answer file and PROXMOX-AIS disk'
     $key = New-PveSshKey $work
     $toml = New-PveAnswerToml $S (Get-Content "$key.pub" -Raw)
     $answerVhd = Join-Path $work 'answer.vhd'
     . (Join-Path $InstallerDir 'lib\AnswerDisk.ps1')
     New-AnswerVhd -Path $answerVhd -Files @{ 'answer.toml' = [Text.Encoding]::UTF8.GetBytes($toml) }
 
-    Set-PveProgress 20 'Création de la VM Hyper-V'
+    Set-PveProgress 20 'Creating the Hyper-V VM'
     $vhdx = New-PveVM $S $iso $answerVhd
 
-    Set-PveProgress 25 'Installation automatique de Proxmox VE (10 à 20 min)'
+    Set-PveProgress 25 'Unattended Proxmox VE installation (10 to 20 min)'
     Invoke-PveAutoInstall $S $vhdx
-    if (-not (Wait-PveVMOff $S.VMName 60)) { throw 'L''installation n''est pas terminée après 60 min.' }
-    Write-PveLog 'Installation terminée, VM éteinte.'
+    if (-not (Wait-PveVMOff $S.VMName 60)) { throw 'The installation did not finish within 60 min.' }
+    Write-PveLog 'Installation done, VM turned off.'
 
-    Set-PveProgress 60 'Retrait de l''ISO et du disque de réponses'
+    Set-PveProgress 60 'Removing the ISO and the answer disk'
     Get-VMHardDiskDrive -VMName $S.VMName -ControllerLocation 1 | Remove-VMHardDiskDrive
     Set-VMDvdDrive -VMName $S.VMName -Path $null
     Remove-Item -Force $answerVhd   # contains the root password
 
-    Set-PveProgress 65 'Premier démarrage de Proxmox VE'
+    Set-PveProgress 65 'First boot of Proxmox VE'
     Start-VM -Name $S.VMName
     $ip = Wait-PveVMReachable $S 22 600
-    if (-not $ip) { throw 'Adresse IP de la VM introuvable (voir la console de la VM).' }
-    Write-PveLog "VM joignable : $ip"
+    if (-not $ip) { throw 'VM IP address not found (see the VM console).' }
+    Write-PveLog "VM reachable: $ip"
 
     Complete-PveSetup $S $key $ip $InstallerDir 70
 }
@@ -631,19 +633,19 @@ function Install-PveAuto {
 function Complete-PveSetup {
     param([hashtable]$S, [string]$Key, [string]$Ip, [string]$InstallerDir, [int]$StartPercent)
     $name = Get-PveSshOutput $Key $Ip 'hostname'
-    Set-PveProgress $StartPercent 'Configuration pour Hyper-V (dépôts, intégration, réseau)'
+    Set-PveProgress $StartPercent 'Configuring for Hyper-V (repositories, integration, network)'
     Invoke-PvePostInstall $S $Key $Ip (Join-Path $InstallerDir 'guest')
 
-    Set-PveProgress 90 'Redémarrage'
+    Set-PveProgress 90 'Rebooting'
     Invoke-PveSsh $Key $Ip 'systemctl reboot' | Out-Null
     Start-Sleep -Seconds 15
     $ip = Wait-PveVMReachable $S 8006 600
-    if (-not $ip) { throw 'Interface web injoignable après le redémarrage.' }
+    if (-not $ip) { throw 'Web UI unreachable after the reboot.' }
 
-    Set-PveProgress 100 'Terminé'
+    Set-PveProgress 100 'Done'
     $url = "https://${ip}:8006"
-    Write-PveLog "Interface web : $url (root / Linux PAM)"
-    if ($S.NetMode -eq 'dhcp' -and $name) { Write-PveLog "Nom stable : https://$name.mshome.net:8006 (DNS du Default Switch)" }
+    Write-PveLog "Web UI: $url (root / Linux PAM)"
+    if ($S.NetMode -eq 'dhcp' -and $name) { Write-PveLog "Stable name: https://$name.mshome.net:8006 (Default Switch DNS)" }
     if ($script:PveState) { $script:PveState.Url = $url }
     return $url
 }
@@ -654,35 +656,35 @@ function Complete-PveSetup {
 function Invoke-PveConfigure {
     param([hashtable]$S, [string]$InstallerDir, [scriptblock]$AskPassword, [int]$StartPercent = 5)
     $vm = Get-VM -Name $S.VMName -ErrorAction SilentlyContinue
-    if (-not $vm) { throw "Aucune VM nommée '$($S.VMName)'." }
-    if ($vm.State -ne 'Running') { Write-PveLog "Démarrage de la VM '$($S.VMName)'"; Start-VM -Name $S.VMName }
+    if (-not $vm) { throw "No VM named '$($S.VMName)'." }
+    if ($vm.State -ne 'Running') { Write-PveLog "Starting VM '$($S.VMName)'"; Start-VM -Name $S.VMName }
     $work = Join-Path $env:LOCALAPPDATA "ProxmoxHV\$($S.VMName)"
     $key = New-PveSshKey $work
 
-    Set-PveProgress $StartPercent 'Recherche de la VM sur le réseau'
+    Set-PveProgress $StartPercent 'Looking for the VM on the network'
     $ip = Wait-PveVMReachable $S 22 300
-    if (-not $ip) { throw 'Adresse IP de la VM introuvable, ou SSH fermé (voir la console de la VM).' }
-    Write-PveLog "VM joignable : $ip"
+    if (-not $ip) { throw 'VM IP address not found, or SSH closed (see the VM console).' }
+    Write-PveLog "VM reachable: $ip"
 
     if ((Get-PveSshOutput $key $ip 'echo ok') -ne 'ok') {
-        Set-PveProgress ($StartPercent + 5) 'Installation de la clé SSH (mot de passe root)'
-        $msg = "Mot de passe root de Proxmox VE ($ip) :"
+        Set-PveProgress ($StartPercent + 5) 'Installing the SSH key (root password)'
+        $msg = "Proxmox VE root password ($ip):"
         for ($try = 1; $try -le 3; $try++) {
             $pw = & $AskPassword $msg
             if (-not $pw) {
-                Write-PveLog "Configuration pour Hyper-V non effectuée. Pour la lancer plus tard : Install-Proxmox.exe -Configure $($S.VMName)" 'WARN'
-                Set-PveProgress 100 'Terminé (sans configuration pour Hyper-V)'
+                Write-PveLog "Hyper-V configuration skipped. To run it later: Install-Proxmox.exe -Configure $($S.VMName)" 'WARN'
+                Set-PveProgress 100 'Done (without Hyper-V configuration)'
                 return $null
             }
             Install-PveSshKeyWithPassword $key $ip $pw | Out-Null
             $pw = $null
             if ((Get-PveSshOutput $key $ip 'echo ok') -eq 'ok') { break }
-            Write-PveLog 'Mot de passe refusé.' 'WARN'
-            $msg = "Mot de passe refusé. Mot de passe root de Proxmox VE ($ip) :"
-            if ($try -eq 3) { throw 'Mot de passe root refusé trois fois.' }
+            Write-PveLog 'Password rejected.' 'WARN'
+            $msg = "Password rejected. Proxmox VE root password ($ip):"
+            if ($try -eq 3) { throw 'Root password rejected three times.' }
         }
     }
-    Write-PveLog 'Connexion SSH par clé établie.'
+    Write-PveLog 'SSH key login works.'
 
     # Network: the installer turns the DHCP lease into a static address. On the Default
     # Switch (random subnet, changes on Windows restarts) that address must go back to
@@ -693,40 +695,40 @@ function Invoke-PveConfigure {
     $isDefault = ($switch -eq 'Default Switch') -or ($sw -and $sw.Id -eq 'c08cb7b8-9b3c-408e-8e30-5e16a3aeb444')
     if ($vmbr0 -match 'inet static' -and -not $isDefault) {
         $S.NetMode = 'keep'
-        Write-PveLog "Adresse statique conservée : la VM est sur le commutateur '$switch', pas sur le Default Switch."
+        Write-PveLog "Static address kept: the VM is on switch '$switch', not on the Default Switch."
     } else {
         $S.NetMode = 'dhcp'
-        if ($vmbr0 -match 'inet static') { Write-PveLog 'Default Switch : vmbr0 repasse en DHCP (l''adresse figée par l''installeur ne survivrait pas à un redémarrage de Windows).' }
+        if ($vmbr0 -match 'inet static') { Write-PveLog 'Default Switch: vmbr0 goes back to DHCP (the address frozen by the installer would not survive a Windows restart).' }
     }
     return (Complete-PveSetup $S $key $ip $InstallerDir ([math]::Max(20, $StartPercent + 10)))
 }
 
 function Install-PveNative {
     param([hashtable]$S, [string]$InstallerDir)
-    Set-PveProgress 5 'ISO Proxmox VE officielle'
+    Set-PveProgress 5 'Official Proxmox VE ISO'
     $iso = Get-PveIso $S
-    Set-PveProgress 10 'Création de la VM Hyper-V'
+    Set-PveProgress 10 'Creating the Hyper-V VM'
     New-PveVM $S $iso $null | Out-Null
-    Set-PveProgress 15 'Démarrage sur l''ISO'
+    Set-PveProgress 15 'Booting on the ISO'
     Start-VM -Name $S.VMName
     Start-Process vmconnect.exe -ArgumentList 'localhost', $S.VMName
-    Write-PveLog 'Installeur Proxmox officiel ouvert dans la console de la VM.'
-    Write-PveLog 'Conseils pour l''installeur Proxmox :'
-    Write-PveLog '  - clavier : choisissez la disposition avant de taper le mot de passe (sinon il est saisi en QWERTY) ;'
-    Write-PveLog '  - disque cible : /dev/sda ; la VM redémarre ensuite seule sur le disque.'
+    Write-PveLog 'Official Proxmox installer opened in the VM console.'
+    Write-PveLog 'Tips for the Proxmox installer:'
+    Write-PveLog '  - keyboard: choose the layout before typing the password (otherwise it is typed in US QWERTY);'
+    Write-PveLog '  - target disk: /dev/sda; the VM then reboots on its own from the disk.'
 
     # Without a UI (-Unattended), stop here: -Configure can be run later.
     if (-not ($script:PveState -and $script:PveState.ContainsKey('Prompt'))) {
-        Write-PveLog "Après l'installation : Install-Proxmox.exe -Configure $($S.VMName) (intégration Hyper-V, réseau DHCP)."
-        Set-PveProgress 100 'Terminé'
+        Write-PveLog "After the install: Install-Proxmox.exe -Configure $($S.VMName) (Hyper-V integration, DHCP network)."
+        Set-PveProgress 100 'Done'
         return
     }
-    Set-PveProgress 20 'Installation en cours dans la console de la VM (en attente de la fin)'
+    Set-PveProgress 20 'Installing in the VM console (waiting for the end)'
     $ip = Wait-PveVMReachable $S 8006 (4 * 3600)
-    if (-not $ip) { throw "L'installation n'est pas terminée après 4 h." }
-    Write-PveLog "Proxmox VE installé : https://${ip}:8006"
+    if (-not $ip) { throw "The installation did not finish within 4 h." }
+    Write-PveLog "Proxmox VE installed: https://${ip}:8006"
     if ($script:PveState) { $script:PveState.Url = "https://${ip}:8006" }
-    Write-PveLog "L'installeur officiel a figé l'adresse DHCP en IP statique : elle cessera de fonctionner quand le Default Switch changera de sous-réseau."
+    Write-PveLog "The official installer froze the DHCP address as a static IP: it stops working when the Default Switch changes subnet."
     $ask = { param($m) Request-PvePassword $m }
     Invoke-PveConfigure $S $InstallerDir $ask 60 | Out-Null
 }

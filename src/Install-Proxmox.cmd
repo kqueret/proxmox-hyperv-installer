@@ -1,6 +1,6 @@
 @echo off
-rem Proxmox VE pour Hyper-V - lance l'assistant (demande les droits administrateur).
-rem Sans argument : interface graphique sans console. Avec arguments (-DryRun, -Unattended...) : console.
+rem Proxmox VE for Hyper-V - starts the wizard (asks for administrator rights).
+rem No argument: wizard without a console. With arguments (-Configure, -DryRun, -Unattended...): console.
 if "%~1"=="" (
   start "" powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -STA -File "%~dp0ProxmoxInstaller.ps1"
   exit /b

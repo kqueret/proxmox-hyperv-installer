@@ -17,8 +17,6 @@ Tested on Windows 11 Pro with the *Default Switch*:
 - automatic mode: a complete unattended install takes **7 minutes**;
 - native mode: about 8 minutes, including the manual install in the console and the configuration that follows.
 
-> The wizard's user interface is in French.
-
 ## Install
 
 Requirements: Windows 10/11 Pro, Enterprise or Education, with the Hyper-V role enabled:
@@ -38,7 +36,8 @@ Log in to the web UI as `root` with the chosen password, realm *Linux PAM*. The 
 
 | | |
 |---|---|
-| ![VM settings](docs/wizard-vm.png) | ![Installation](docs/wizard-install.png) |
+| ![VM settings](docs/wizard-vm.png) | ![Summary](docs/wizard-summary.png) |
+| ![Installation](docs/wizard-install.png) | |
 
 ### Command line
 
@@ -108,6 +107,8 @@ Build a release:
 powershell -ExecutionPolicy Bypass -File build.ps1 -Version 1.2.3      # Windows
 ./package.sh 1.2.3                                                     # or from WSL
 ```
+
+The screenshots in `docs/` come from `ProxmoxInstaller.ps1 -Render <folder>`, which saves every page of the wizard as a PNG, with no Hyper-V or administrator rights needed.
 
 To test a new ISO without Hyper-V, see [tests/qemu/README.md](tests/qemu/README.md).
 
