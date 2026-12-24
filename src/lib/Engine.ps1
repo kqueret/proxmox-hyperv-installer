@@ -209,6 +209,8 @@ function New-PveAnswerToml {
     } else {
         $l.Add('source = "from-dhcp"')
     }
+    # NIC name pinned to its MAC address (nic0), as the graphical installer does.
+    $l.Add('interface-name-pinning.enabled = true')
     $l.Add('')
     $l.Add('[disk-setup]')
     $l.Add('filesystem = ' + (& $T $S.Filesystem))
@@ -482,7 +484,8 @@ function Wait-PveVMReachable([hashtable]$S, [int]$Port, [int]$TimeoutSec) {
 # ---------------------------------------------------------------- SSH
 
 function Get-PveSshArgs([string]$Key, [string]$Ip, [int]$Port = 22) {
-    return @('-i', $Key, '-p', "$Port", '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL',
+    # -n: never read stdin (a caller without a console would otherwise block ssh).
+    return @('-n', '-i', $Key, '-p', "$Port", '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL',
              '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'LogLevel=ERROR', "root@$Ip")
 }
 
@@ -531,7 +534,7 @@ function Install-PveSshKeyWithPassword {
     [IO.File]::WriteAllText($helper, "@echo off`r`n$ps`r`n", (New-Object Text.UTF8Encoding($false)))
     $pub = (Get-Content "$Key.pub" -Raw).Trim()
     $cmd = "umask 077; mkdir -p /root/.ssh; grep -qxF '$pub' /root/.ssh/authorized_keys 2>/dev/null || echo '$pub' >> /root/.ssh/authorized_keys"
-    $a = @('-p', "$Port", '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ConnectTimeout=15',
+    $a = @('-n', '-p', "$Port", '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ConnectTimeout=15',
            '-o', 'LogLevel=ERROR', '-o', 'PubkeyAuthentication=no', '-o', 'PreferredAuthentications=keyboard-interactive,password',
            '-o', 'NumberOfPasswordPrompts=1', "root@$Ip", $cmd)
     $saved = @{}
@@ -577,7 +580,8 @@ function Invoke-PvePostInstall {
     $rc = Invoke-PveNative $scp $a
     if ($rc -ne 0) { throw 'SCP : copie impossible.' }
     $leaf = Split-Path $GuestDir -Leaf
-    $opts = "--network $($S.NetMode) --upgrade $(if ($S.Upgrade) {'yes'} else {'no'}) --no-subscription $(if ($S.NoSubscription) {'yes'} else {'no'})"
+    $net = if ($S.NetMode -eq 'dhcp') { 'dhcp' } else { 'keep' }
+    $opts = "--network $net --upgrade $(if ($S.Upgrade) {'yes'} else {'no'}) --no-subscription $(if ($S.NoSubscription) {'yes'} else {'no'})"
     Write-PveLog "Post-installation : postinstall.sh $opts"
     $rc = Invoke-PveSsh $Key $Ip "sed -i 's/\r$//' /root/pvehv/$leaf/* && bash /root/pvehv/$leaf/postinstall.sh $opts" $Port
     if ($rc -ne 0) { throw "La post-installation a échoué (code $rc), voir le journal." }
@@ -679,6 +683,21 @@ function Invoke-PveConfigure {
         }
     }
     Write-PveLog 'Connexion SSH par clé établie.'
+
+    # Network: the installer turns the DHCP lease into a static address. On the Default
+    # Switch (random subnet, changes on Windows restarts) that address must go back to
+    # DHCP; on any other switch a static address is presumed intentional and kept.
+    $vmbr0 = Get-PveSshOutput $key $ip "grep -m1 -E '^iface vmbr0 inet' /etc/network/interfaces"
+    $switch = (Get-VMNetworkAdapter -VMName $S.VMName | Select-Object -First 1).SwitchName
+    $sw = Get-VMSwitch -Name $switch -ErrorAction SilentlyContinue | Select-Object -First 1
+    $isDefault = ($switch -eq 'Default Switch') -or ($sw -and $sw.Id -eq 'c08cb7b8-9b3c-408e-8e30-5e16a3aeb444')
+    if ($vmbr0 -match 'inet static' -and -not $isDefault) {
+        $S.NetMode = 'keep'
+        Write-PveLog "Adresse statique conservée : la VM est sur le commutateur '$switch', pas sur le Default Switch."
+    } else {
+        $S.NetMode = 'dhcp'
+        if ($vmbr0 -match 'inet static') { Write-PveLog 'Default Switch : vmbr0 repasse en DHCP (l''adresse figée par l''installeur ne survivrait pas à un redémarrage de Windows).' }
+    }
     return (Complete-PveSetup $S $key $ip $InstallerDir ([math]::Max(20, $StartPercent + 10)))
 }
 

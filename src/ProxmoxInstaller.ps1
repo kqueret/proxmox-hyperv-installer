@@ -85,7 +85,7 @@ function Show-PvePasswordDialog([string]$Message) {
     $l = New-Object Windows.Forms.Label; $l.Text = $Message; $l.SetBounds(15, 12, 430, 22); $d.Controls.Add($l)
     $t = New-Object Windows.Forms.TextBox; $t.UseSystemPasswordChar = $true; $t.SetBounds(15, 38, 430, 24); $d.Controls.Add($t)
     $n = New-Object Windows.Forms.Label; $n.ForeColor = [Drawing.Color]::DimGray; $n.SetBounds(15, 68, 430, 50)
-    $n.Text = "Utilisé une seule fois pour installer la clé SSH de l'installeur dans Proxmox, puis oublié. Ensuite : réseau en DHCP, intégration Hyper-V, pont NAT vmbr1, dépôts, mise à jour (~3 min)."
+    $n.Text = "Utilisé une seule fois pour installer la clé SSH de l'installeur dans Proxmox, puis oublié. Ensuite : intégration Hyper-V, réseau (DHCP sur le Default Switch), pont NAT vmbr1, dépôts, mise à jour (~3 min)."
     $d.Controls.Add($n)
     $ok = New-Object Windows.Forms.Button; $ok.Text = 'Configurer'; $ok.SetBounds(245, 132, 100, 30); $ok.DialogResult = 'OK'
     $no = New-Object Windows.Forms.Button; $no.Text = 'Plus tard'; $no.SetBounds(350, 132, 95, 30); $no.DialogResult = 'Cancel'
